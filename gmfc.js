@@ -701,9 +701,28 @@
     prof.name = cleanName(sec.name);
     return prof;
   }
+  // Was steckt in der Datei? foil = alle Querschnitte sind Tragflächenprofile (Sehne 0…1, dünn,
+  // nicht aus einer .DAT-Kontur resampelt); canWing = als Tragfläche überhaupt darstellbar
+  // (Ober- und Unterseite je ≥ 3 Punkte). Sonst: geschlossene Konturen (Rumpf, Haube, Vorrichtung …).
+  function sectionIsFoil(s) {
+    if (!s || s.up.length < 3 || s.lo.length < 3) return false;
+    if (/re-echantillonne/i.test(s.name || '')) return false;
+    const ys = s.up.concat(s.lo).map(p => p.y), t = Math.max.apply(null, ys) - Math.min.apply(null, ys);
+    const xs = s.up.concat(s.lo).map(p => p.x);
+    return t < 0.25 && Math.abs(s.up[0].x) < 0.05 && Math.max.apply(null, xs) > 0.9;
+  }
+  function classify(m) {
+    const secs = []; (m.panels || []).forEach(p => { secs.push(p.root, p.tip); });
+    const canWing = secs.length > 0 && secs.every(s => s.up.length >= 3 && s.lo.length >= 3);
+    const foil = canWing && secs.every(sectionIsFoil);
+    const names = []; secs.forEach(s => { const n = cleanName(s.name).replace(/\s*-\s*Re-echantillonne/gi, '').trim(); if (names.indexOf(n) < 0) names.push(n); });
+    return { foil, canWing, names };
+  }
   function toWingConfig(m) {
     if (!m.panels.length) throw new Error(T('Datei enthält keine Segmente.'));
-    if (m.panels.some(p => p.type === 0)) throw new Error(T('Das ist ein GMFC-Rumpfprojekt (geschlossene Querschnitte) — bitte über „GMFC-Projekt (.cnc) in DXF-Formen…" laden.'));
+    // Nicht am Segmenttyp festmachen: GMFC speichert auch gerade Tragflächen-Segmente als Typ 0
+    // (Me 262 „Tragfläche.cnc"). Entscheidend ist, ob Ober- und Unterseite echte Profilhälften sind.
+    if (!classify(m).canWing) throw new Error(T('Das ist ein GMFC-Rumpfprojekt (geschlossene Querschnitte) — bitte über „GMFC-Projekt (.cnc) in DXF-Formen…" laden.'));
     const mk = App.mkSeg || (o => Object.assign({}, o));
     const p0 = m.panels[0];
     const cfg = { root: { profile: sectionProfile(p0.root), chord: +(+p0.root.chord || 0).toFixed(2), twistRef: 0.25 }, segments: [], joints: [], foam: m.foam || '' };
@@ -714,7 +733,9 @@
       // Grundhöhe: Sprung zur Außenrippe des Vorsegments → Versatz am Wurzelende.
       const prevBh = k ? +m.panels[k - 1].tip.bh || 0 : +p.root.bh || 0;
       const dihRoot = +((+p.root.bh || 0) - prevBh).toFixed(2) || 0;
-      skins.push(+p.root.skin || 0, +p.tip.skin || 0);
+      // GMFC: „Skin" je Seite, Vorzeichen in den Dateien uneinheitlich (Me 262 „Tragfläche 1,5mm":
+      // −0,75/+0,75/−0,75) — übernommen wird der Betrag (Beplankung je Seite, wie cfg.sheeting).
+      skins.push(Math.abs(+p.root.skin || 0), Math.abs(+p.tip.skin || 0));
       cfg.segments.push(mk({
         profile: sectionProfile(p.tip), chord: +(+p.tip.chord || 0).toFixed(2),
         span: +span.toFixed(2), sweep: +(+p.sweep || 0).toFixed(2), sweepMode: 'mm',
@@ -724,7 +745,7 @@
         bLE: +(+p.root.mLE || 0).toFixed(2), bLETip: +(+p.tip.mLE || 0).toFixed(2), bLEProp: false,
         bTE: +(+p.root.mTE || 0).toFixed(2), bTETip: +(+p.tip.mTE || 0).toFixed(2), bTEProp: false,
         teExt: +(+p.root.teProl || 0).toFixed(2), teExtTip: +(+p.tip.teProl || 0).toFixed(2), teExtProp: false,
-        sheetRoot: +(+p.root.skin || 0).toFixed(2), sheetTip: +(+p.tip.skin || 0).toFixed(2)
+        sheetRoot: +Math.abs(+p.root.skin || 0).toFixed(2), sheetTip: +Math.abs(+p.tip.skin || 0).toFixed(2)
       }));
     });
     const uniform = skins.every(v => Math.abs(v - skins[0]) < 1e-6);
@@ -771,5 +792,5 @@
 
   Object.assign(App, { gmfcExport, gmfcBuildStream: buildStream, gmfcBuildCompound: buildCompound, gmfcDeriveModel: deriveModel });
   Object.assign(App, { gmfcImportDxf, gmfcReadCompound: readCompound, gmfcParseStream: parseStream, gmfcToRibChain: toRibChain, gmfcImportFromBuffer: importFromBuffer, gmfcDrawSyncPreview: drawSyncPreview,
-    gmfcImportWing, gmfcToWingConfig: toWingConfig, gmfcImportWingFromBuffer: importWingFromBuffer });
+    gmfcImportWing, gmfcToWingConfig: toWingConfig, gmfcImportWingFromBuffer: importWingFromBuffer, gmfcClassify: classify, gmfcCleanName: cleanName });
 })();

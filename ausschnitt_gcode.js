@@ -43,16 +43,25 @@
       em('; ' + T('Drehwinkel') + ' ' + m.angle.toFixed(1) + '° · '
         + T(m.keep === 'block' ? 'Ausschnitt (Block bleibt)' : 'Rechteckstück bleibt') + (m.clear > 0 ? ' · ' + T('Spiel ') + m.clear.toFixed(2) + ' mm' : ''));
     } else {
-    em('; AI Foam Cut · ' + T('Tragflächenausschnitt') + ' · ' + String(m.name).slice(0, 60));
-    em('; ' + T('Profiltiefe ') + m.chord.toFixed(1) + ' mm · ' + T('Einstellwinkel ') + m.angle.toFixed(1) + '° · '
-      + T(m.keep === 'block' ? 'Ausschnitt (Block bleibt)' : 'Profilstück bleibt') + (m.clear > 0 ? ' · ' + T('Spiel ') + m.clear.toFixed(2) + ' mm' : ''));
+    em('; AI Foam Cut · ' + T(m.nac ? 'Tragfläche an der Gondel (4-Achs)' : m.fa ? (m.fa.shape ? 'Kabinenhaube am Rumpf' : 'Ausschnitt am Rumpf') : 'Tragflächenausschnitt') + ' · ' + String(m.name).slice(0, 60));
+    if (m.nac) {
+      em('; ' + T('Gondelachse bei ') + m.nac.sc.toFixed(1) + ' mm ' + T('Spannweite') + ' · ' + T('Schnittebenen ') + m.nac.sIn.toFixed(1) + ' / ' + m.nac.sOut.toFixed(1) + ' mm · ' + T('Block zwischen den Portalen ') + m.nac.z0.toFixed(1) + '–' + m.nac.z1.toFixed(1) + ' mm');
+      em('; ' + T('Eintritt ') + Math.round(m.nac.fA * 100) + ' % · ' + T('Austritt ') + Math.round(m.nac.fB * 100) + ' % ' + T('der Sehne ab Nase (Ein- und Austritt auf der Oberseite, Profilbahn ringsum)') + ' · ' + T(m.nac.swap ? 'Wurzelseite am rechten Portal' : 'Wurzelseite am linken Portal'));
+    }
+    if (m.fa) {
+      em('; ' + T('Segmente ') + m.fa.segs.join(', ') + ' · ' + T(m.fa.nac ? (m.fa.inv ? 'Gondel kopfüber (über der Fläche), Halter auf ihrer Oberseite' : 'Gondel aufrecht (unter der Fläche), Halter unten') : m.fa.inv ? 'Rumpf kopfüber (Tiefdecker), Halter auf der Rumpfoberseite' : 'Rumpf aufrecht (Hochdecker), Halter unten'));
+      em('; ' + m.fa.n + ' ' + T('Querschnitt-Halter') + ' · ' + T('Höhe ') + m.fa.hb.toFixed(1) + ' mm · ' + T('Sockel ') + m.fa.sock.toFixed(1) + ' mm · ' + T('Opferplatte bei Y ') + m.fa.base.toFixed(1) + ' · ' + T('Sicherheitshöhe Y ') + m.fa.safeTop.toFixed(1));
+    }
+    em('; ' + T(m.fa && m.fa.shape ? 'Länge ' : 'Profiltiefe ') + m.chord.toFixed(1) + ' mm · ' + T('Einstellwinkel ') + m.angle.toFixed(1) + '° · '
+      + T(m.keep === 'block' ? 'Ausschnitt (Block bleibt)' : 'Profilstück bleibt') + (m.clear > 0 ? ' · ' + T('Spiel ') + m.clear.toFixed(2) + ' mm' : '')
+      + (m.fa && m.fa.plank > 0 ? ' · ' + T('Beplankung ') + m.fa.plank.toFixed(2) + ' mm' : ''));
     }
     em('; ' + T('Block ') + m.block.w.toFixed(1) + ' x ' + m.block.h.toFixed(1) + ' x ' + m.block.d.toFixed(1) + ' mm · ' + T('Lage X/Y ') + (+m.block.x).toFixed(1) + ' / ' + (+m.block.y).toFixed(1) + ' mm');
     if (m.parts) { /* je Ausschnitt in den Abschnittskommentaren */ } else if (canopy) em('; ' + T(m.fwd ? 'Schnitt von vorne nach hinten' : 'Schnitt von hinten nach vorne') + ' · ' + T({ canopy: 'Haube maßhaltig', fus: 'Rumpf maßhaltig', mid: 'Draht auf der Linie' }[m.keep]));
     else em('; ' + T('Anfahrt ') + T((rect ? AP_RECT : AP)[m.approach] || m.approach) + ' · ' + T(m.dirCW ? 'im Uhrzeigersinn' : 'gegen den Uhrzeigersinn') + ' · '
       + T(m.startPicked ? 'Startpunkt gewählt' : 'Startpunkt automatisch'));
     em('; ' + T('Abbrand ') + m.kerf.toFixed(2) + ' mm · ' + T('Schnittlänge ') + (m.cutLen / 1000).toFixed(2) + ' m');
-    em('; ' + T('Nullpunkt: links unten vor dem Block (Blocklage X/Y), beide Portale fahren dieselbe Bahn'));
+    em('; ' + T(m.nac ? 'Nullpunkt: links unten vor dem Block (Blocklage X/Y), Portale getrennt (4-Achs)' : 'Nullpunkt: links unten vor dem Block (Blocklage X/Y), beide Portale fahren dieselbe Bahn'));
     em('; ' + T('erzeugt: ') + new Date().toISOString());
     em('G21 ; mm');
     em('G90 ; absolut');
@@ -64,11 +73,11 @@
     }
     let lastK = '';
     mm.moves.forEach((mv, i) => {
-      const x = f(mv.X), y = f(mv.Y);
+      const x = f(mv.X), y = f(mv.Y), u = f(mv.U != null ? mv.U : mv.X), v = f(mv.V != null ? mv.V : mv.Y);
       if (mv.title) { em('; --- ' + T('Ausschnitt') + ' ' + mv.title + ' ---'); lastK = ''; }
       const cm = mv.k !== lastK ? note(mv, mv.kind ? mv.kind === 'canopy' : canopy, mv.kind ? mv.kind === 'rect' : rect) : '';
       lastK = mv.k;
-      em((i === 0 ? 'G0 ' : 'G1 ') + ax[0] + x + ' ' + ax[1] + y + ' ' + ax[2] + x + ' ' + ax[3] + y + (i === 0 ? '' : ' F' + Math.round(mv.F)) + (cm ? ' ; ' + cm : ''));
+      em((i === 0 ? 'G0 ' : 'G1 ') + ax[0] + x + ' ' + ax[1] + y + ' ' + ax[2] + u + ' ' + ax[3] + v + (i === 0 ? '' : ' F' + Math.round(mv.F)) + (cm ? ' ; ' + cm : ''));
     });
     if (m.heat != null) em('M5 ; ' + T('Drahtheizung AUS'));
     if (c.footer) String(c.footer).split('\n').forEach(l => em(l));

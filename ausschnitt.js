@@ -66,6 +66,32 @@
     // --- Kabinenhaubenausschnitt (waKind 'canopy'): vordere, untere („waagrechte") und hintere Linie ---
     waKind: 'wing',         // 'wing' (Profil) | 'rect' (Rechteck) | 'canopy' (Kabinenhaube)
     waSeg: null,            // Segment als Bezug (ausschnitt_seg.js): { src dxf|model, k, name, A, B, span, blk, orient long|side|top, flip }
+    // --- Flächenaufnahme am Rumpf (waKind 'fa', ausschnitt_fa.js): Rumpf aus einem DXF-Satz, Querschnitt-Halter ---
+    waFaFus: null,          // Schnappschuss { set (uid), name, parts:[{ k, A, B, span, z0 }] }
+    waFaDown: 'xp',         // Rumpfunterseite im DXF: 'xp' rechts (AIFC-Seitenlage) | 'xn' | 'yn' | 'yp'
+    waFaMode: 'auto',       // 'auto' (aus der Profillage) | 'high' (Hochdecker: Halter unten) | 'low' (Tiefdecker: Rumpf kopfüber)
+    waFaUmf: 40,            // Umfassung der Halter (% der Höhe des ersten Segments)
+    waFaSockel: 10,         // Sockel unter dem Rumpf (mm, mindestens 10)
+    waFaSpiel: 0.3,         // Spiel der Halter-Tasche (mm)
+    waFaRand: 15,           // Wandstärke neben der Tasche (mm)
+    waFaSafe: 10,           // Sicherheitsabstand über Rumpf + Halterhöhe (mm)
+    waFaJig: null,          // uid des erzeugten Halter-DXF-Satzes
+    waFaSegs: null,         // gewählte Segmente (Liste k, 0-basiert); null = automatisch aus der Profillage
+    waFaStep: 1,            // Schrittweite beim Verschieben des Profils (mm): 10 | 1 | 0.1
+    waFaNose: 'off',        // 'on' = an der Nase senkrecht nach oben freischneiden und zurück
+    waFaSrc: 'wing',        // Form des Ausschnitts: 'wing' (Wurzelprofil/eigenes Profil) | 'dxf' (Kontur aus DXF, z. B. Kabinenhaube)
+    waFaShape: null,        // Kontur aus DXF { name, pts:[[x,y],…] } in mm wie gezeichnet
+    waFaShapeMir: 'no',     // Kontur spiegeln: 'no' | 'x' (vorne ↔ hinten) | 'y' (oben ↔ unten) | 'xy'
+    waFaPlank: 0,           // Beplankung (mm) auf das Profil bzw. die Kontur gerechnet — der Schaumkern bleibt, der Ausschnitt wird um so viel größer
+    waFaShapeW: 0,
+    waFaHide: null,         // nur in der Ansicht ausgeblendete Segmente (Liste k)
+    // --- Tragfläche an der Gondel (waFaSrc 'nac', ausschnitt_nac.js) ---
+    waNacZ: 150,            // Gondelachse ab Wurzel (mm Spannweite)
+    waNacIn: 100,           // Eintritt hinten (% der Sehne ab Nase)
+    waNacOut: 10,           // Austritt vorne (% der Sehne ab Nase)
+    waNacSide: 'left',      // Wurzelseite der Gondel am 'left' | 'right' Portal
+    waNacView: 'side',
+    waNacWSegs: null,       // Tragflächensegmente (k, 0-basiert), aus denen der Querschnitt kommt und die die Draufsicht zeigt; null = alle      // Ansicht 'side' (Seitenansicht der Gondel) | 'top' (Draufsicht der Tragfläche)          // Breite des Klotzes (Kontur extrudiert, mm); 0 = automatisch = breiteste Rumpfstelle im Ausschnitt
     // --- Rechteckausschnitt (waKind 'rect'): Lage/Block/Anfahrt wie beim Profil, Drehung um die Mitte ---
     rcW: 100,               // Breite (mm)
     rcH: 40,                // Höhe (mm)
@@ -87,7 +113,7 @@
     khMode: 'std',          // 'std' (drei Linien) | 'free' (Linienzug)
     khPts: null             // [{ x (ab Blockvorderseite), y (Tiefe unter Oberkante), r, t line|spline|foil, curv, pos, fSrc naca|wing|dat, fThk, fProf, fSide, fNose a|b, fScale }]
   };
-  if (App.GRP_OPEN_DEFAULT && App.GRP_OPEN_DEFAULT.add) ['wa_list', 'wa_prof', 'wa_path', 'kh_form'].forEach(k => App.GRP_OPEN_DEFAULT.add(k));
+  if (App.GRP_OPEN_DEFAULT && App.GRP_OPEN_DEFAULT.add) ['wa_list', 'wa_prof', 'wa_path', 'kh_form', 'wa_fa', 'wa_fa_pos'].forEach(k => App.GRP_OPEN_DEFAULT.add(k));
   function C(k) {
     if (state.cfg[k] == null) {
       const d = DEF[k];
@@ -120,7 +146,8 @@
   function wings() { return App.wingList ? App.wingList() : []; }
   function wingRec() {
     const L = wings(), id = C('waWing');
-    const i = id ? L.findIndex(w => w.id === id) : -1;
+    // Verweis über die feste uid (seit Projektformat v6) oder die Sitzungs-id (Altstände).
+    const i = id ? L.findIndex(w => w.uid === id || w.id === id) : -1;
     const act = state.activeWing >= 0 ? state.activeWing : 0;
     const idx = i >= 0 ? i : act;
     return { idx, root: idx === act || !L[idx] || !L[idx].root ? state.root : L[idx].root };
@@ -135,7 +162,31 @@
     const f = v => (Math.round(v * 10) / 10).toString();
     return { name: T('Rechteck') + ' ' + f(L) + ' × ' + f(t) + ' mm', chord: L, U, iLE, rect: { w: L, h: t, r: r * L } };
   }
+  // Geschlossenen Zug gleichmäßig auf n Punkte verteilen.
+  function resampleClosed(P, n) {
+    const s = [0]; for (let i = 1; i <= P.length; i++) { const a = P[i - 1], b = P[i % P.length]; s.push(s[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+    const L = s[s.length - 1] || 1, out = []; let j = 0;
+    for (let i = 0; i < n; i++) {
+      const t = L * i / n; while (j < P.length - 1 && s[j + 1] < t) j++;
+      const a = P[j], b = P[(j + 1) % P.length], u = (t - s[j]) / ((s[j + 1] - s[j]) || 1);
+      out.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+    }
+    return out;
+  }
+  // Kontur aus DXF (Flächenaufnahme, z. B. Kabinenhaube): Bezugspunkt = vorderster Punkt, Länge = „Profiltiefe".
+  function shapeSrc() {
+    const sh = C('waFaShape'); if (!sh || !Array.isArray(sh.pts) || sh.pts.length < 3) return null;
+    const mr = C('waFaShapeMir'), mx = mr === 'yes' || mr === 'x' || mr === 'xy', my = mr === 'y' || mr === 'xy';
+    let P = sh.pts.map(p => [mx ? -p[0] : p[0], my ? -p[1] : p[1]]);
+    if (P.length > 3 && Math.hypot(P[0][0] - P[P.length - 1][0], P[0][1] - P[P.length - 1][1]) < 1e-6) P.pop();
+    P = resampleClosed(P, Math.max(40, Math.min(1000, Math.round(num('waPts', 200)))));
+    let x0 = Infinity, x1 = -Infinity, iLE = 0;
+    P.forEach((p, i) => { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); if (p[0] < P[iLE][0]) iLE = i; });
+    const L = Math.max(1e-6, x1 - x0), y0 = P[iLE][1];
+    return { name: sh.name || T('Kontur aus DXF'), chord: L * Math.max(1, num('waScale', 100)) / 100, U: P.map(p => [(p[0] - x0) / L, (p[1] - y0) / L]), iLE, shape: true };
+  }
   function profileSrc() {
+    if (isFA() && C('waFaSrc') === 'dxf') return shapeSrc();
     if (isRectKind()) return rectSrc(Math.max(1, num('rcW', 100)), Math.max(0.1, num('rcH', 40)), Math.max(0, num('rcR', 0)));
     if (C('waSrc') === 'rect') return rectSrc(Math.max(1, num('waRectL', 100)), Math.max(0.1, num('waRectT', 6)), Math.max(0, num('waRectR', 0)));
     if (C('waSrc') === 'own') {
@@ -218,7 +269,8 @@
   let lastRes = null;
   const isCanopy = () => C('waKind') === 'canopy';
   const isRectKind = () => C('waKind') === 'rect';
-  const kindOf = () => isCanopy() ? 'canopy' : isRectKind() ? 'rect' : 'wing';
+  const isFA = () => C('waKind') === 'fa' && !!window.AusFA;
+  const kindOf = () => isCanopy() ? 'canopy' : isRectKind() ? 'rect' : C('waKind') === 'fa' ? 'fa' : 'wing';
 
   // ---------- Kabinenhaubenausschnitt: Geometrie ------------------------------
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
@@ -521,7 +573,7 @@
   }
   function build() {
     forceWH = null; lastAll = null; seg3d = null;
-    if (!sharedOn()) { seg3d = segMates(); return (lastRes = build1()); }
+    if (!sharedOn()) { seg3d = isFA() ? null : segMates(); return (lastRes = build1()); }
     const L = cutList(), a = activeIdx();
     const own = L.map((c, i) => withCut(i, build1));
     let W = 0, H = 0;
@@ -555,15 +607,17 @@
   }
   const khBottom = () => C('khYRef') === 'bottom';
   function build1() {
-    segV = segOf();
+    segV = isFA() ? null : segOf();
     const f0 = forceWH; if (!forceWH && segV) forceWH = [segV.W, segV.H];
     try { const r = buildCore(); if (r && !r.empty && segV) r.seg = segV; return r; }
     finally { forceWH = f0; }
   }
   function buildCore() {
     if (isCanopy()) { lastRes = buildCanopy(); return lastRes; }
+    if (isNac()) { lastRes = buildNac(); return lastRes; }
     const warns = [], notes = [];
     const src = profileSrc();
+    if (!src && isFA() && C('waFaSrc') === 'dxf') { lastRes = { empty: true, msg: T('Noch keine Kontur — links „DXF laden…" oder einen DXF-Satz wählen.') }; return lastRes; }
     if (!src) { lastRes = { empty: true, msg: C('waSrc') === 'own' ? T('Kein eigenes Profil geladen — links „Profil laden…" oder die Profildatenbank benutzen.') : T('Die Tragfläche hat kein Wurzelprofil.') }; return lastRes; }
     // Kontur normiert (Sehne 1, Nase bei 0): gleichmäßig neu abtasten, schließen.
     let raw = src.pts || [];
@@ -581,14 +635,17 @@
     // Rechteckausschnitt: Bezug = linke Kante (keine Nasenrichtung, kein Spiegeln), Drehpunkt Mitte,
     // Höhe der Lage = Unterkante (intern Mitte der linken Kante = „Nase").
     const rk = isRectKind(), pv = rk ? c / 2 : c, rh = rk ? src.rect.h : 0;
-    const noseRight = !rk && C('waNose') === 'right';
+    const noseRight = !rk && !src.shape && C('waNose') === 'right';
     // Profil-Grundlage: Nase bei x=0, Endleiste bei +x (fliegt nach −x). Bei „Nase rechts" spiegeln.
     // „Gespiegelt": an der Sehne (vor der Drehung), die Oberseite liegt dann unten.
-    const flip = !rk && C('waFlip') === 'yes';
+    const flip = !rk && !src.shape && C('waFlip') === 'yes';
     const loc = U.map(([u, v]) => { const x = u * c - pv, y = (flip ? -v : v) * c; const xr = pv + x * ca + y * sa, yr = -x * sa + y * ca; return [noseRight ? -xr : xr, yr]; });
     let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
     loc.forEach(p => { bx0 = Math.min(bx0, p[0]); bx1 = Math.max(bx1, p[0]); by0 = Math.min(by0, p[1]); by1 = Math.max(by1, p[1]); });
     const pw = bx1 - bx0, ph = by1 - by0;
+    // Flächenaufnahme am Rumpf: Rumpf, betroffene Segmente, Hoch-/Tiefdecker, Halter.
+    const fa = isFA() ? faPrep(loc, by0) : null;
+    if (fa && fa.empty) { lastRes = fa; return lastRes; }
     // Block
     const mg = Math.max(0, num('waMargin', 40));
     // Automatische Blockgröße: mittig = Profil + Rand ringsum; bei „Abstand angeben"
@@ -599,34 +656,42 @@
     const posY = num('waPosY', 50) + rh / 2;
     const yLow = !rk && C('waYRef') === 'low';   // Höhe = tiefster Profilpunkt über Unterkante
     const H = forceWH ? forceWH[1] : num('waBlockH', 0) > 0 ? num('waBlockH', 0) : manualPos ? Math.max(0, posY) + (yLow ? ph : by1) + mg : ph + 2 * mg;
-    const D = segV ? segV.D : Math.max(1, num('waDepth', 100));
-    const blk = { x0: blockX(), y0: blockY(), w: W, h: H, d: D }; blk.x1 = blk.x0 + W; blk.y1 = blk.y0 + H;
+    const D = fa ? fa.D : segV ? segV.D : Math.max(1, num('waDepth', 100));
+    const blk = fa ? { x0: blockX(), y0: blockY() + fa.sock, w: fa.zB - fa.zA, h: fa.highAff - fa.lowAff, d: D } : { x0: blockX(), y0: blockY(), w: W, h: H, d: D };
+    blk.x1 = blk.x0 + blk.w; blk.y1 = blk.y0 + blk.h;
     // Lage: mittig oder Nase frei (Abstand zur Blockvorderseite = Nasenseite, Höhe über Unterkante).
     let dx, dy;
-    if (C('waPosMode') === 'manual') {
+    if (fa) { dx = blk.x0 + fa.px - fa.zA; dy = blk.y0 + fa.py - fa.lowAff; }
+    else if (C('waPosMode') === 'manual') {
       const px = num('waPosX', 40), py = posY;
       const sx = segX0();
       dx = sx ? blk.x0 + sx.x + sx.dir * px : noseRight ? blk.x1 - px : blk.x0 + px; dy = blk.y0 + py - (yLow ? by0 : 0);
     } else { dx = (blk.x0 + blk.x1) / 2 - (bx0 + bx1) / 2; dy = (blk.y0 + blk.y1) / 2 - (by0 + by1) / 2; }
-    const contour = loc.map(p => [p[0] + dx, p[1] + dy]);
-    const nose = [dx, dy];   // Bezugspunkt der Lage = Nase des UNGEDREHTEN Profils
+    // Tiefdecker: Rumpf liegt kopfüber — Maschinenlage = Ansicht um 180° um die Blockmitte gedreht.
+    const inv = !!(fa && fa.inv), rot = p => inv ? [blk.x0 + blk.x1 - p[0], blk.y0 + blk.y1 - p[1]] : p;
+    const contour = loc.map(p => rot([p[0] + dx, p[1] + dy]));
+    const nose = rot([dx, dy]);   // Bezugspunkt der Lage = Nase des UNGEDREHTEN Profils
     let iLE = 0; U.forEach((q, i) => { if (q[0] < U[iLE][0]) iLE = i; });
     if (src.iLE != null) iLE = src.iLE;
     const noseAct = contour[iLE];                                   // Nase nach der Drehung
-    const teAct = [dx + (noseRight ? -pv : pv), dy];                // Drehpunkt (Endleiste bzw. Rechteckmitte), bleibt stehen
+    const teAct = rot([dx + (noseRight ? -pv : pv), dy]);           // Drehpunkt (Endleiste bzw. Rechteckmitte), bleibt stehen
+    const noseRightM = noseRight !== inv;                            // Nasenrichtung in der Maschine
     // Schnittbahn: Versatz der Kontur.
     const k = kerf(), keep = C('waKeep') === 'profile' ? 'profile' : 'block';
     const clear = keep === 'block' ? Math.max(0, num('waClear', 0)) : 0;
-    const off = keep === 'block' ? clear - k / 2 : k / 2;
+    // Flächenaufnahme: Beplankung (z. B. 1 mm Balsa auf dem Kern) kommt AUF das Profil — Ausschnitt um so viel größer.
+    const plank = fa && keep === 'block' ? Math.max(0, num('waFaPlank', 0)) : 0;
+    const off = keep === 'block' ? clear + plank - k / 2 : k / 2;
+    const plankC = plank > 0 ? offsetClosed(contour, plank) : null;
     let path = offsetClosed(contour, off);
     if (path.length < 3) { lastRes = { empty: true, msg: T('Profil zu klein für den Abbrand.') }; return lastRes; }
     // Passt das Profil in den Block?
-    { let e = Infinity; path.concat(contour).forEach(p => { e = Math.min(e, p[0] - blk.x0, blk.x1 - p[0], p[1] - blk.y0, blk.y1 - p[1]); });
+    if (!fa) { let e = Infinity; path.concat(contour).forEach(p => { e = Math.min(e, p[0] - blk.x0, blk.x1 - p[0], p[1] - blk.y0, blk.y1 - p[1]); });
       if (e < 0) warns.push(T(rk ? 'Das Rechteck ragt aus dem Block — Blockmaße oder Lage anpassen.' : 'Das Profil ragt aus dem Block — Blockmaße oder Lage anpassen.'));
       else if (e < 2) warns.push(T(rk ? 'Das Rechteck liegt weniger als 2 mm an der Blockkante.' : 'Das Profil liegt weniger als 2 mm an der Blockkante.')); }
     // Anfahrfläche (Seite im Bild): vorne = Nasenseite, hinten = Endleistenseite.
     const ap = ['top', 'bottom', 'front', 'rear'].indexOf(C('waApproach')) >= 0 ? C('waApproach') : 'top';
-    const side = ap === 'top' ? 'top' : ap === 'bottom' ? 'bottom' : ((ap === 'front') === noseRight ? 'right' : 'left');
+    const side = ap === 'top' ? 'top' : ap === 'bottom' ? 'bottom' : ((ap === 'front') === noseRightM ? 'right' : 'left');
     // Startpunkt: gewählt (Bogenlänge → Konturpunkt → nächster Bahnpunkt) oder automatisch.
     let startC = null, ws = C('waStart');
     if (ws != null && isFinite(+ws)) {
@@ -650,11 +715,22 @@
     // Umlaufrichtung: in der Ansicht (x rechts, y oben) ist cw = negative Fläche.
     const A = area(path), wantCW = C('waDir') !== 'ccw';
     const fwd = wantCW ? A < 0 : A > 0;
+    // Flächenaufnahme: die Kontur darf über den Rumpf hinausragen (z. B. Kabinenhaube) — Oberkante = höchster Punkt.
+    const topY = fa ? Math.max(blk.y1, Math.max.apply(null, path.map(p => p[1]))) : blk.y1;
     const loop = [];
     for (let q = 0, n = path.length; q <= n; q++) loop.push(path[((fwd ? i0 + q : i0 - q) % n + n) % n]);
+    // Flächenaufnahme, wahlweise: an der Nase senkrecht nach oben aus dem Rumpf, zurück, dann weiter
+    // (trennt das ausgeschnittene Stück an der Nase — die Reste bleiben für den Rumpfübergang brauchbar).
+    let noseCut = null;
+    if (fa && C('waFaNose') === 'on') {
+      let qn = 0, dn = Infinity;
+      loop.forEach((p, q) => { if (q === loop.length - 1) return; const d = Math.hypot(p[0] - noseAct[0], p[1] - noseAct[1]); if (d < dn) { dn = d; qn = q; } });
+      const pn = loop[qn], yt = topY + 2;
+      if (yt > pn[1] + 0.5) { loop.splice(qn + 1, 0, [pn[0], yt], [pn[0], pn[1]]); noseCut = { x: pn[0], y0: pn[1], y1: yt }; }
+    }
     // Eintritt senkrecht zur gewählten Blockfläche.
     const dist = Math.max(0, num('waApproachDist', 10));
-    const E = side === 'top' ? [Sp[0], blk.y1] : side === 'bottom' ? [Sp[0], blk.y0] : side === 'right' ? [blk.x1, Sp[1]] : [blk.x0, Sp[1]];
+    const E = side === 'top' ? [Sp[0], topY] : side === 'bottom' ? [Sp[0], blk.y0] : side === 'right' ? [blk.x1, Sp[1]] : [blk.x0, Sp[1]];
     let Ap = side === 'top' ? [E[0], E[1] + dist] : side === 'bottom' ? [E[0], E[1] - dist] : side === 'right' ? [E[0] + dist, E[1]] : [E[0] - dist, E[1]];
     if (Ap[1] < 0) { Ap[1] = 0; notes.push(T('Anfahrpunkt unten auf Y = 0 begrenzt (Blockhöhe über Nullpunkt kleiner als der Anfahrabstand).')); }
     if (Ap[0] < 0) { Ap[0] = 0; notes.push(T('Anfahrpunkt links auf X = 0 begrenzt (Blockabstand X kleiner als der Anfahrabstand).')); }
@@ -666,9 +742,10 @@
         else notes.push(T('Der Anfahrweg läuft durch den Ausschnitt (Abfall) — unkritisch.'));
       } }
     // Luftwege vom Nullpunkt zum Anfahrpunkt (um den Block herum).
-    const O = [0, 0], safeTop = blk.y1 + dist;
+    // Flächenaufnahme: Sicherheitshöhe = Rumpfhöhe + Halterhöhe + Abstand über der Opferplatte.
+    const O = [0, 0], safeTop = fa ? Math.max(blockY() + fa.hb + blk.h, topY + dist) + Math.max(0, num('waFaSafe', 10)) : blk.y1 + dist;
     let route;
-    if (side === 'right') route = [[0, safeTop], [Ap[0], safeTop], Ap];
+    if (side === 'right' || (fa && side !== 'bottom')) route = [[0, safeTop], [Ap[0], safeTop], Ap];
     else route = [[0, Ap[1]], Ap];
     const pts = [[O[0], O[1], 'start']];
     route.forEach(p => pts.push([p[0], p[1], 'air']));
@@ -682,11 +759,349 @@
     for (let q = 1; q < loop.length; q++) loopLen += Math.hypot(loop[q][0] - loop[q - 1][0], loop[q][1] - loop[q - 1][1]);
     cutLen = loopLen + 2 * Math.hypot(Sp[0] - E[0], Sp[1] - E[1]);
     lastRes = {
-      empty: false, kind: rk ? 'rect' : undefined, rect: rk ? src.rect : null, name: src.name, chord: c, angle: num('waAngle', 0), noseRight, contour, sN, path, loop, i0, Sp, E, Ap, side, ap,
+      empty: false, kind: rk ? 'rect' : undefined, rect: rk ? src.rect : null, shape: !!src.shape, name: src.name, chord: c, angle: num('waAngle', 0), noseRight, contour, sN, path, loop, i0, Sp, E, Ap, side, ap,
       startPicked: !!startC, dirCW: wantCW, nose, noseAct, teAct, block: blk, keep, clear, k, off, feed: feed(), cutLen, loopLen, pts, warns, notes,
       pw, ph, origin: { x: 0, y: 0 }
     };
+    if (fa) { lastRes.noseCut = noseCut; lastRes.plank = plank; lastRes.plankC = plankC; faFinish(lastRes, fa, blk, rot, safeTop); }
     return lastRes;
+  }
+
+  // ---------- Flächenaufnahme am Rumpf ------------------------------------------
+  // Profil in der Seitenansicht (X = Rumpfachse ab Beginn Segment 1, Y = Höhe über dem tiefsten Rumpfpunkt).
+  function faPrep(loc, by0) {
+    const F = AusFA.prep(C('waFaFus'), C('waFaDown'));
+    if (!F) return { empty: true, msg: T('Noch kein Rumpf geladen — links unter „Rumpf & Halter" den DXF-Satz des Rumpfs wählen.') };
+    const sel = faSel(F);
+    const px = faRef(F, sel) + num('waPosX', 40), py = num('waPosY', 50) - (C('waYRef') === 'low' ? by0 : 0);
+    const m = Math.max(0, num('waClear', 0)) + Math.max(0, num('waFaPlank', 0)) + kerf() / 2 + 0.5;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    loc.forEach(p => { x0 = Math.min(x0, p[0] + px); x1 = Math.max(x1, p[0] + px); y0 = Math.min(y0, p[1] + py); y1 = Math.max(y1, p[1] + py); });
+    const P = AusFA.plan(F, x0 - m, x1 + m, (y0 + y1) / 2, { sel, mode: C('waFaMode'), umf: num('waFaUmf', 40), sockel: num('waFaSockel', 10), spiel: num('waFaSpiel', 0.3), rand: num('waFaRand', 15) });
+    if (P.empty) return P;
+    P.F = F; P.px = px; P.py = py; P.range = [x0, x1, y0, y1];
+    let lm = Infinity, lM = -Infinity; P.aff.forEach(p => { lm = Math.min(lm, p.latMin); lM = Math.max(lM, p.latMax); });
+    P.D = lM - lm; P.latMin = lm;
+    return P;
+  }
+  // Kontur aus DXF = Seitenansicht eines Klotzes, virtuell um die Breite W (mittig zur Rumpfachse) extrudiert.
+  // Der Draht schneidet quer durch die ganze Rumpfbreite: Ausschnitt = Kontur ∩ Rumpf in der Seitenansicht.
+  // Ist der Rumpf innerhalb der Kontur breiter als der Klotz, schneidet der Draht dort mehr weg als der Klotz
+  // füllt → Warnung (und „automatisch" = breiteste Rumpfstelle im Ausschnitt).
+  function faKlotz(r, fa, blk) {
+    const parts = fa.F.parts, C0 = r.contour;   // Anzeige = Seitenansicht aufrecht
+    const toZ = x => x - blk.x0 + fa.zA, toH = y => y - blk.y0 + fa.lowAff;
+    const secAt = z => {
+      const p = parts.find(q => z >= q.z0 - 1e-6 && z <= q.z0 + q.span + 1e-6); if (!p) return null;
+      const t = Math.max(0, Math.min(1, (z - p.z0) / p.span));
+      return p.A.map((a, i) => [a[1] + (p.B[i][1] - a[1]) * t, a[0] + (p.B[i][0] - a[0]) * t]);   // [lat, h]
+    };
+    let x0 = Infinity, x1 = -Infinity; C0.forEach(p => { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); });
+    let maxW = 0, at = null, over = [];
+    const n = Math.max(8, Math.min(200, Math.round((x1 - x0) / 3)));
+    for (let i = 0; i <= n; i++) {
+      const x = x0 + (x1 - x0) * i / n, z = toZ(x), S = secAt(z); if (!S) continue;
+      const yr = AusFA.hCut(C0.map(p => [p[1], p[0]]), x);   // senkrechter Schnitt der Kontur bei x → [ylo, yhi]
+      if (!yr) continue;
+      let lo = Infinity, hi = -Infinity; S.forEach(q => { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); });
+      const a = Math.max(toH(yr[0]), lo), b = Math.min(toH(yr[1]), hi); if (!(b > a)) continue;
+      let wx = 0;
+      for (let j = 0; j <= 12; j++) { const h = a + (b - a) * j / 12, c = AusFA.hCut(S, Math.min(hi - 1e-6, Math.max(lo + 1e-6, h))); if (c) wx = Math.max(wx, c[1] - c[0]); }
+      if (wx > maxW) { maxW = wx; at = z; }
+      over.push([z, wx]);
+    }
+    const auto = !(num('waFaShapeW', 0) > 0), W = auto ? Math.ceil(maxW * 2) / 2 : num('waFaShapeW', 0);
+    const zc = -fa.latMin;   // seitliche Mitte (lat = 0) Block-lokal
+    r.klotz = { W, auto, maxW, at, P: C0.map(p => [p[0] - blk.x0, p[1] - blk.y0]), z0: zc - W / 2, z1: zc + W / 2 };
+    r.seg.klotz = r.klotz;
+    const ex = over.filter(o => o[1] > W + 0.5);
+    if (ex.length) {
+      const zA = Math.min.apply(null, ex.map(o => o[0])), zB = Math.max.apply(null, ex.map(o => o[0]));
+      r.warns.push(T('Der Rumpf ist im Ausschnitt bis zu') + ' ' + (maxW - W).toFixed(1) + ' mm ' + T('breiter als der Klotz') + ' (' + T('Rumpfachse') + ' ' + zA.toFixed(0) + '–' + zB.toFixed(0) + ' mm). '
+        + T('Der Draht schneidet quer über die ganze Rumpfbreite — dort bleibt neben dem Klotz eine offene Stufe. Klotz breiter machen oder „automatisch".'));
+    }
+  }
+  // ======================================================================
+  //  Tragfläche an der Gondel (waFaSrc 'nac', Geometrie in ausschnitt_nac.js)
+  // ======================================================================
+  const isNac = () => isFA() && C('waFaSrc') === 'nac' && !!window.AusNac;
+  function nacWingIdx() {
+    const L = wings(), id = C('waWing'), i = id ? L.findIndex(w => w.uid === id || w.id === id) : -1;
+    return i >= 0 ? i : (state.activeWing >= 0 ? state.activeWing : 0);
+  }
+  // Gewählte Tragflächensegmente (nur vorhandene) bzw. null = alle.
+  function nacWSel(st) {
+    const v = C('waNacWSegs'), n = st ? st.length - 1 : 0;
+    if (!Array.isArray(v) || !v.length) return null;
+    const out = v.filter(k => k >= 0 && k < n).sort((a, b) => a - b);
+    return out.length && out.length < n ? out : null;
+  }
+  function nacHidden() { const v = C('waFaHide'); return Array.isArray(v) ? v : []; }
+  function buildNac() {
+    const warns = [], notes = [];
+    const F = AusFA.prep(C('waFaFus'), C('waFaDown'));
+    if (!F) return { empty: true, msg: T('Noch keine Gondel geladen — links unter „Gondel & Halter" den DXF-Satz der Gondel wählen.') };
+    const wi = nacWingIdx(), st = AusNac.stations(wi);
+    if (!st || st.length < 2) return { empty: true, msg: T('Die Tragfläche hat keine Geometrie.') };
+    const sel = faSel(F), partsW = sel ? F.parts.filter(p => sel.indexOf(p.k) >= 0) : F.parts;
+    let lm = Infinity, lM = -Infinity; partsW.forEach(p => { lm = Math.min(lm, p.latMin); lM = Math.max(lM, p.latMax); });
+    // Gondelachse (seitlich 0) bei Spannweite sc; Wurzelseite = negative Seite.
+    const sc = num('waNacZ', 0), sIn = sc + lm, sOut = sc + lM;
+    // Gewählte Tragflächensegmente: Querschnitte nur aus ihrem Bereich (außerhalb: am Rand festgehalten).
+    const ws = nacWSel(st), zLo = ws ? st[ws[0]].z : st[0].z, zHi = ws ? st[ws[ws.length - 1] + 1].z : st[st.length - 1].z;
+    const clampS = v => Math.max(zLo + 1e-6, Math.min(zHi - 1e-6, v));
+    const cs = AusNac.sectionAt(st, clampS(sc)), si = AusNac.sectionAt(st, clampS(sIn)), so = AusNac.sectionAt(st, clampS(sOut));
+    if (!cs || !si || !so) return { empty: true, msg: T('Kein Tragflächenquerschnitt an dieser Stelle.') };
+    if (ws && (sIn < zLo - 0.05 || sOut > zHi + 0.05)) warns.push(T('Die Gondel reicht über die gewählten Tragflächensegmente hinaus — dort gilt der Querschnitt am Rand der Auswahl. Weitere Segmente wählen oder Gondel verschieben.'));
+    if (ws) for (let i = 1; i < ws.length; i++) if (ws[i] !== ws[i - 1] + 1) { warns.push(T('Die gewählten Tragflächensegmente hängen nicht zusammen.')); break; }
+    if (!ws && (si.out || so.out)) warns.push(T('Die Gondel ragt über die Tragfläche hinaus (Wurzel bzw. Außenende) — Lage in Spannweitenrichtung prüfen.'));
+    if (si.k !== so.k) notes.push(T('Die Gondel liegt über einer Segmentgrenze der Tragfläche — dazwischen schneidet der Draht gerade.'));
+    // Seitenansicht der Gondel: Nase des mittleren Querschnitts bei (px, py), Einstellwinkel um diese Nase.
+    const px = faRef(F, sel) + num('waPosX', 0), py = num('waPosY', 0);
+    const al = num('waAngle', 0) * Math.PI / 180, ca = Math.cos(al), sa = Math.sin(al), ref = cs.le;
+    const toD = p => { const x = p[0] - ref[0], y = p[1] - ref[1]; return [px + x * ca + y * sa, py - x * sa + y * ca]; };
+    const dC = cs.pts.map(toD), dI = si.pts.map(toD), dO = so.pts.map(toD);
+    const ext = P => { let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; P.forEach(p => { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c = Math.min(c, p[1]); d = Math.max(d, p[1]); }); return { x0: a, x1: b, y0: c, y1: d }; };
+    const eI = ext(dI), eO = ext(dO), eC = ext(dC);
+    const fA = Math.max(0, Math.min(100, num('waNacIn', 100))) / 100, fB = Math.max(0, Math.min(100, num('waNacOut', 10))) / 100;
+    // Betroffene Segmente, Hoch/Tief, Halter (wie beim Rumpf). Die Bahn geht um die Nase herum.
+    const xr0 = Math.min(eI.x0, eO.x0), xr1 = Math.max(eI.x0 + Math.max(fA, fB) * (eI.x1 - eI.x0), eO.x0 + Math.max(fA, fB) * (eO.x1 - eO.x0));
+    const fa = AusFA.plan(F, xr0, xr1, (eC.y0 + eC.y1) / 2, { sel, mode: C('waFaMode'), umf: num('waFaUmf', 40), sockel: num('waFaSockel', 10), spiel: num('waFaSpiel', 0.3), rand: num('waFaRand', 15) });
+    if (fa.empty) return fa;
+    fa.F = F; fa.latMin = lm; fa.D = lM - lm;
+    const inv = fa.inv, side = inv ? 'hi' : 'lo';   // Gondel unter der Fläche: Ein- und Austritt auf der Oberseite; darüber auf der Unterseite
+    // Schnittbahn je Ebene: Profil + Beplankung + Spiel, Draht um den halben Abbrand in den Abfall.
+    const k = kerf(), clear = Math.max(0, num('waClear', 0)), plank = Math.max(0, num('waFaPlank', 0)), off = clear + plank - k / 2;
+    const n = Math.max(30, Math.min(300, Math.round(num('waPts', 200) / 2)));
+    const surf = (dP, e) => {
+      const P = Math.abs(off) > 1e-9 ? offsetClosed(dP, off) : dP.map(p => p.slice());
+      return AusNac.wrap(P, e.x0 + fA * (e.x1 - e.x0), e.x0 + fB * (e.x1 - e.x0), side, n, fA);
+    };
+    const SI = surf(dI, eI), SO = surf(dO, eO);
+    if (!SI || !SO) return { empty: true, msg: T('Profil zu klein für den Abbrand.') };
+    // Block = gewählte Gondelsegmente; Anzeige = Seitenansicht aufrecht (wie beim Rumpf).
+    const blk = { x0: blockX(), y0: blockY() + fa.sock, w: fa.zB - fa.zA, h: fa.highAff - fa.lowAff, d: fa.D };
+    blk.x1 = blk.x0 + blk.w; blk.y1 = blk.y0 + blk.h;
+    const toB = p => [blk.x0 + p[0] - fa.zA, blk.y0 + p[1] - fa.lowAff];
+    const bI = SI.map(toB), bO = SO.map(toB);
+    // Senkrecht ein- und ausfahren: über (Gondel unter der Fläche) bzw. unter der Gondel (darüber) — in der Maschine immer von oben.
+    const allY = bI.concat(bO).map(p => p[1]);
+    const yOut = inv ? Math.min(blk.y0, Math.min.apply(null, allY)) - 2 : Math.max(blk.y1, Math.max.apply(null, allY)) + 2;
+    const open = S => [[S[0][0], yOut]].concat(S, [[S[S.length - 1][0], yOut]]);
+    const LI = open(bI), LO = open(bO);
+    // Maschine: Gondel über der Fläche → um die Längsachse gerollt (oben ↔ unten, Seiten getauscht), Draht bleibt rechts → links.
+    const mY = p => inv ? [p[0], blk.y0 + blk.y1 - p[1]] : p;
+    const MI = LI.map(mY), MO = LO.map(mY);
+    const swap = (C('waNacSide') === 'right') !== inv;   // true: Wurzelseite am rechten Portal
+    const MA = swap ? MO : MI, MB = swap ? MI : MO;      // A = Ebene am linken Blockrand (z0), B = rechter Rand (z1)
+    const topM = Math.max.apply(null, MA.concat(MB).map(p => p[1]));
+    const safeTop = Math.max(blockY() + fa.hb + blk.h, topM) + Math.max(0, num('waFaSafe', 10));
+    // Fahrten in den beiden Blockebenen: Nullpunkt → Sicherheitshöhe → über den Eintritt → hinunter → Bahn → hinauf → zurück.
+    const mv = [];
+    const add = (a, b, kk) => mv.push({ a: a.slice(), b: b.slice(), k: kk });
+    add([0, 0], [0, 0], 'start');
+    add([0, safeTop], [0, safeTop], 'air');
+    add([MA[0][0], safeTop], [MB[0][0], safeTop], 'air');
+    add(MA[0], MB[0], 'air');
+    for (let i = 1; i < MA.length; i++) add(MA[i], MB[i], i === 1 ? 'enter' : i === MA.length - 1 ? 'exit' : 'cut');
+    add([MA[MA.length - 1][0], safeTop], [MB[MB.length - 1][0], safeTop], 'air');
+    add([0, safeTop], [0, safeTop], 'air');
+    add([0, 0], [0, 0], 'air');
+    // Halter im Weg?
+    const yTop = blockY() + fa.hb, X = z => blk.x0 + (z - fa.zA);
+    fa.holders.forEach(H => {
+      const a = X(H.z0), b = X(H.z0 + H.span);
+      if (MA.concat(MB).slice(1, -1).some(p => p[0] > a + 1e-6 && p[0] < b - 1e-6 && p[1] < yTop + 1)) warns.push(T('Die Schnittbahn reicht in Halter') + ' ' + H.nr + ' — ' + T('Umfassung verringern oder Lage prüfen.'));
+    });
+    fa.warns.forEach(w => warns.push(w)); fa.notes.forEach(w => notes.push(w));
+    notes.push(T(inv ? 'Gondel über der Fläche: Gondel liegt kopfüber (um die Längsachse gedreht) in der Maschine, Halter auf ihrer Oberseite.' : 'Gondel unter der Fläche: Gondel liegt aufrecht in der Maschine, Halter unten.'));
+    // Anzeige (Seitenansicht): Silhouetten (ausgeblendete weglassen), Halter, Querschnitte, Bahnen.
+    const hide = nacHidden(), ref2 = [];
+    F.parts.forEach(p => {
+      const on = fa.aff.indexOf(p) >= 0; if ((fa.manual && !on) || hide.indexOf(p.k) >= 0) return;
+      ref2.push({ k: on ? 'sil' : 'dim', pts: AusFA.silhouette(p, 24).poly.map(q => [q[0] - fa.zA, q[1] - fa.lowAff]), label: String(p.k + 1) });
+    });
+    const Hh = blk.h, R2 = q => inv ? [q[0], Hh - q[1]] : q;
+    fa.holders.forEach(H => { const x0 = H.z0 - fa.zA, x1 = x0 + H.span, y0 = -fa.sock, y1 = fa.hb - fa.sock; ref2.push({ k: 'jig', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(R2), label: T('Halter') + ' ' + H.nr }); });
+    // Rumpf-/Gondelteile für die 3D-Vorschau: die aufbereiteten Querschnitte (Höhe, seitlich — je Segment zentriert).
+    const map = (h, l, z) => [z - fa.zA, h - fa.lowAff, l - lm];
+    const jy = h => inv ? Hh - (h - fa.sock) : h - fa.sock;
+    const jigs = fa.holders.map(H => ({ x0: H.z0 - fa.zA, x1: H.z0 - fa.zA + H.span, A: H.A.loop.map(q => [jy(q[1]), q[0] - lm]), B: H.B.loop.map(q => [jy(q[1]), q[0] - lm]) }));
+    const seg = { W: blk.w, H: Hh, D: blk.d, L: blk.w, orient: 'fa', flip: false, name: T('Gondel') + ' · ' + F.name, map, ref: ref2, jigs,
+      parts: fa.aff.map(p => ({ A: p.A, B: p.B, span: p.span, z0: p.z0, k: p.k })) };
+    const pts = [[0, 0, 'start'], [0, safeTop, 'air'], [LI[0][0], safeTop, 'air']].concat(LI.map((p, i) => [p[0], p[1], i === 0 ? 'air' : 'cut']), [[LI[LI.length - 1][0], safeTop, 'air'], [0, safeTop, 'air'], [0, 0, 'air']]);
+    let cutLen = 0; for (let i = 1; i < MA.length; i++) cutLen = cutLen + Math.max(Math.hypot(MA[i][0] - MA[i - 1][0], MA[i][1] - MA[i - 1][1]), Math.hypot(MB[i][0] - MB[i - 1][0], MB[i][1] - MB[i - 1][1]));
+    // Draufsicht: Grundriss der Tragfläche, Gondel-Umrisse (Achse = Sehnenrichtung, seitlich = Spannweite).
+    const pf = AusNac.planform(st), xOf = X => ref[0] + (X - px);
+    const foot = F.parts.filter(p => !fa.manual || fa.aff.indexOf(p) >= 0).map(p => {
+      const up = [], lo = [];
+      for (let s = 0; s <= 12; s++) { const t = s / 12; let a = Infinity, b = -Infinity;
+        for (let i = 0; i < p.A.length; i++) { const l = p.A[i][1] + (p.B[i][1] - p.A[i][1]) * t; a = Math.min(a, l); b = Math.max(b, l); }
+        const xx = xOf(p.z0 + p.span * t); up.push([sc + b, -xx]); lo.push([sc + a, -xx]); }
+      return { k: p.k, on: fa.aff.indexOf(p) >= 0, pts: up.concat(lo.reverse()) };
+    });
+    const res = {
+      empty: false, kind: 'nac', name: T('Tragfläche') + ' · ' + wingLabel(wi), chord: cs.chord, angle: num('waAngle', 0), noseRight: false,
+      contour: dC.map(toB), contourB: dO.map(toB), contourA: dI.map(toB), lineA: LI, lineB: LO, pts, path: LI, loop: LI, Sp: LI[1], E: LI[0], Ap: LI[0], side: 'top', ap: 'top',
+      block: blk, keep: 'block', clear, plank, k, off, feed: feed(), cutLen, loopLen: cutLen, warns, notes, mvs: mv, swap, inv,
+      nose: toB(dC[0]), noseAct: toB([px, py]), teAct: toB([px, py]), startPicked: false, dirCW: false, pw: 0, ph: 0, origin: { x: 0, y: 0 },
+      seg, nac: { sc, sIn, sOut, wi, kIn: si.k, kOut: so.k, chordC: cs.chord, fA, fB, w: lM - lm, pf, foot, ref, px, xOf, st, ws },
+      fa: { inv, segs: fa.aff.map(p => p.k + 1), umf: fa.umf, pct2: fa.pct2, hb: fa.hb, sock: fa.sock, safeTop, holders: fa.holders, plan: fa,
+        ext: [Math.min(0, blk.x0), Math.min(0, blk.y0 - fa.sock), Math.max(blk.x1, ...LI.concat(LO).map(p => p[0])), Math.max(safeTop, blk.y1 + fa.sock)] }
+    };
+    return res;
+  }
+  // Fahrten der Gondel-Bahn: Ebenen A/B (Blockränder) auf die Portale verlängert (4-Achs), Vorschub am Werkstück.
+  function nacMoves(r) {
+    const mw = state.cfg.machineWidth || 900, d = Math.min(r.block.d, mw);
+    const z0 = App.effBlockZ ? Math.max(0, Math.min(mw - d, +App.effBlockZ(d) || 0)) : (mw - d) / 2, z1 = z0 + d;
+    const tw = (a, b, z) => [a[0] + (b[0] - a[0]) * (z - z0) / ((z1 - z0) || 1), a[1] + (b[1] - a[1]) * (z - z0) / ((z1 - z0) || 1)];
+    const f = r.feed, maxF = state.cfg.maxFeed || 0, outF = App.outsideFeed ? App.outsideFeed() : f;
+    const moves = []; let tmin = 0, prev = null;
+    r.mvs.forEach((m, i) => {
+      const L = tw(m.a, m.b, 0), R = tw(m.a, m.b, mw);
+      if (i === 0) { moves.push({ X: L[0], Y: L[1], U: R[0], V: R[1], k: 'start', F: outF }); prev = { m, L, R }; return; }
+      const dW = Math.max(Math.hypot(m.a[0] - prev.m.a[0], m.a[1] - prev.m.a[1]), Math.hypot(m.b[0] - prev.m.b[0], m.b[1] - prev.m.b[1]));
+      const dT = Math.max(Math.hypot(L[0] - prev.L[0], L[1] - prev.L[1]), Math.hypot(R[0] - prev.R[0], R[1] - prev.R[1]));
+      if (dT < 1e-6) { prev = { m, L, R }; return; }
+      const cutting = m.k !== 'air';
+      let F = cutting ? f * dT / Math.max(1e-6, dW) : outF;
+      if (cutting && maxF > 0) F = Math.min(F, maxF);
+      moves.push({ X: L[0], Y: L[1], U: R[0], V: R[1], k: m.k, F, cut: cutting, kind: 'nac' });
+      tmin += dT / Math.max(1, F); prev = { m, L, R };
+    });
+    const heat = App.heatForSpeed ? App.heatForSpeed(matId(), f) : null;
+    return { moves, res: r, meta: {
+      kind: 'nac', name: r.name, chord: r.chord, angle: r.angle, keep: 'block', clear: r.clear, kerf: r.k, feed: f, outFeed: outF,
+      heat, wireS: heat != null && App.wireSFor ? App.wireSFor(heat) : null,
+      block: { w: r.block.w, h: r.block.h, d: r.block.d, x: r.block.x0, y: r.block.y0 }, approach: 'top', dirCW: false, startPicked: false,
+      cutLen: r.cutLen, minutes: tmin, parts: null,
+      fa: { nac: true, plank: r.plank || 0, segs: r.fa.segs, inv: r.fa.inv, n: r.fa.holders.length, hb: r.fa.hb, sock: r.fa.sock, base: blockY(), safeTop: r.fa.safeTop },
+      nac: { sc: r.nac.sc, sIn: r.nac.sIn, sOut: r.nac.sOut, fA: r.nac.fA, fB: r.nac.fB, z0, z1, swap: r.swap }
+    } };
+  }
+  // Seitenansicht / Draufsicht der Gondel zeichnen.
+  function drawNac(res, V, w, hgt) {
+    const blk = res.block;
+    if (C('waNacView') === 'top') { drawNacTop(res, w, hgt); return; }
+    // Querschnitte: Mitte durchgezogen, innen/außen gestrichelt
+    const sec = (P, dash, a) => { ctx.beginPath(); polyPath(P, true); ctx.strokeStyle = 'rgba(74,163,255,' + a + ')'; ctx.setLineDash(dash); ctx.lineWidth = 1.3; ctx.stroke(); ctx.setLineDash([]); };
+    if (V.fill) { ctx.beginPath(); polyPath(res.contour, true); ctx.fillStyle = 'rgba(74,163,255,0.08)'; ctx.fill(); }
+    sec(res.contourA, [5, 4], 0.7); sec(res.contourB, [2, 3], 0.7); sec(res.contour, [], 1);
+    // Bahnen (Ebene innen kräftig, außen blass), Luftwege
+    if (V.cut) {
+      const P = res.pts; ctx.strokeStyle = '#6b7888'; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.1;
+      for (let i = 1; i < P.length; i++) if (P[i][2] === 'air') { ctx.beginPath(); ctx.moveTo(...W2S(P[i - 1][0], P[i - 1][1])); ctx.lineTo(...W2S(P[i][0], P[i][1])); ctx.stroke(); }
+      ctx.setLineDash([]);
+      ctx.beginPath(); polyPath(res.lineB, false); ctx.strokeStyle = 'rgba(255,90,60,0.45)'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.beginPath(); polyPath(res.lineA, false); ctx.strokeStyle = '#ff5a3c'; ctx.lineWidth = 1.6; ctx.stroke();
+      if (V.arrows) { const L = res.lineA, m = Math.floor(L.length / 2); arrow(L[0], L[1], '#ffb454', 9); arrow(L[m], L[m + 1], '#ff8a6b', 9); arrow(L[L.length - 2], L[L.length - 1], '#ffb454', 9); }
+    }
+    const [sx, sy] = W2S(res.lineA[0][0], res.lineA[0][1]);
+    ctx.fillStyle = '#ffb454'; ctx.beginPath(); ctx.arc(sx, sy, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e6ebf1'; ctx.font = '11px Segoe UI, sans-serif'; ctx.fillText(T('Eintritt'), sx + 8, sy - 6);
+    const q = res.lineA[res.lineA.length - 1], [ex, ey] = W2S(q[0], q[1]); ctx.fillText(T('Austritt'), ex + 8, ey - 6);
+    { const [nx, ny] = W2S(res.noseAct[0], res.noseAct[1]); ctx.fillStyle = '#4aa3ff'; ctx.font = '10px Segoe UI, sans-serif'; ctx.fillText(T('Nase'), nx - 30, ny - 6); }
+    { const [ox, oy] = W2S(0, 0); ctx.strokeStyle = col('--bad', '#ff6b6b'); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(ox - 10, oy); ctx.lineTo(ox + 10, oy); ctx.moveTo(ox, oy - 10); ctx.lineTo(ox, oy + 10); ctx.stroke();
+      ctx.fillStyle = col('--bad', '#ff6b6b'); ctx.font = '10px Segoe UI, sans-serif'; ctx.fillText('X0 Y0', ox + 6, oy + 13); }
+    const barH = ((canvas.parentElement && canvas.parentElement.querySelector('.simbar')) || {}).offsetHeight || 44;
+    ctx.fillStyle = '#8b98a8'; ctx.font = '10px Segoe UI, sans-serif';
+    ctx.fillText(T('Seitenansicht der Gondel · blau = Tragflächenquerschnitt (Mitte durchgezogen, Wurzel- und Außenseite gestrichelt) · rot = Schnittbahn (Wurzelseite kräftig) · lila = Halter'), 8, hgt - barH - 8);
+  }
+  function drawNacTop(res, w, hgt) {
+    const N = res.nac, pf = N.pf;
+    // Tragfläche je Segment
+    for (let k = 0; k < pf.length - 1; k++) {
+      if (N.ws && N.ws.indexOf(k) < 0) continue;   // nur die gewählten Tragflächensegmente
+      const a = pf[k], b = pf[k + 1];
+      ctx.beginPath(); polyPath([[a.z, -a.le], [b.z, -b.le], [b.z, -b.te], [a.z, -a.te]], true);
+      ctx.fillStyle = 'rgba(74,163,255,0.08)'; ctx.fill(); ctx.strokeStyle = 'rgba(74,163,255,0.8)'; ctx.lineWidth = 1.3; ctx.stroke();
+      const [tx, ty] = W2S((a.z + b.z) / 2, -(a.le + a.te) / 2); ctx.fillStyle = '#8b98a8'; ctx.font = '11px Segoe UI, sans-serif'; ctx.fillText('S' + (k + 1), tx - 6, ty);
+    }
+    // Gondelteile
+    N.foot.forEach(f => {
+      ctx.beginPath(); polyPath(f.pts, true); ctx.fillStyle = f.on ? 'rgba(61,220,132,0.12)' : 'rgba(61,220,132,0.04)'; ctx.fill();
+      ctx.strokeStyle = f.on ? 'rgba(61,220,132,0.9)' : 'rgba(61,220,132,0.4)'; ctx.setLineDash(f.on ? [] : [4, 3]); ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+    });
+    // Schnittebenen (Gondelseiten) und Gondelachse
+    const kk = N.ws ? N.ws : null, pfl = kk ? pf[kk[0]] : pf[0], pfr = kk ? pf[kk[kk.length - 1] + 1] : pf[pf.length - 1], yA = -Math.min(pfl.le, pfr.le) + 30, yB = -Math.max(pfl.te, pfr.te) - 30;
+    [[N.sIn, 'rgba(255,90,60,0.9)', T('Wurzelseite'), 0], [N.sOut, 'rgba(255,90,60,0.6)', T('Außenseite'), 1], [N.sc, 'rgba(230,235,241,0.7)', T('Gondelachse'), 2]].forEach(([s, c, t, i]) => {
+      const [x1, y1] = W2S(s, yA), [, y2] = W2S(s, yB); ctx.strokeStyle = c; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1, y2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = c; ctx.font = '10px Segoe UI, sans-serif'; const tx = t + ' ' + s.toFixed(1) + ' mm';
+      ctx.fillText(tx, i === 0 ? x1 - 4 - ctx.measureText(tx).width : x1 + 4, y1 - 4 - (i === 2 ? 12 : 0));
+    });
+    const barH = ((canvas.parentElement && canvas.parentElement.querySelector('.simbar')) || {}).offsetHeight || 44;
+    ctx.fillStyle = '#8b98a8'; ctx.font = '10px Segoe UI, sans-serif';
+    ctx.fillText(T('Draufsicht · Wurzel links, Vorderkante oben · blau = Tragfläche mit Segmenten · grün = Gondelteile (gewählte kräftig) · rot = Schnittebenen an den Gondelseiten'), 8, hgt - barH - 8);
+    updateInfo(res);
+  }
+  function nacTopExt(res) {
+    const e = [Infinity, Infinity, -Infinity, -Infinity], ad = (x, y) => { e[0] = Math.min(e[0], x); e[1] = Math.min(e[1], y); e[2] = Math.max(e[2], x); e[3] = Math.max(e[3], y); };
+    const ws = res.nac.ws; res.nac.pf.forEach((s, i) => { if (ws && ws.indexOf(i) < 0 && ws.indexOf(i - 1) < 0) return; ad(s.z, -s.le); ad(s.z, -s.te); }); res.nac.foot.forEach(f => f.pts.forEach(p => ad(p[0], p[1])));
+    e[1] -= 30; e[3] += 50;
+    return e;
+  }
+
+  // Gewählte Segmente (nur vorhandene, sortiert) bzw. null = automatisch.
+  function faSel(F) {
+    const v = C('waFaSegs'); if (!Array.isArray(v) || !v.length) return null;
+    const ks = F.parts.map(p => p.k), out = v.filter(k => ks.indexOf(k) >= 0).sort((a, b) => a - b);
+    return out.length ? out : null;
+  }
+  // Bezug der Lage in X: Beginn des ersten gewählten Segments (sonst Beginn Segment 1).
+  function faRef(F, sel) { if (!sel) return 0; const p = F.parts.find(q => q.k === sel[0]); return p ? p.z0 : 0; }
+  // Auswahl ändern, ohne dass das Profil springt (waPosX auf den neuen Bezug umrechnen).
+  function faSetSel(list) {
+    const F = AusFA.prep(C('waFaFus'), C('waFaDown')); if (!F) return;
+    const abs = faRef(F, faSel(F)) + num('waPosX', 0);
+    S('waFaSegs', list && list.length ? list.slice().sort((a, b) => a - b) : null);
+    S('waPosX', Math.round((abs - faRef(F, faSel(F))) * 10) / 10); S('waStart', null);
+  }
+  // Ergebnis für Anzeige (Seitenansicht, Rumpf aufrecht) und Maschine (ptsM) aufbereiten.
+  function faFinish(r, fa, blk, rot, safeTop) {
+    r.kind = 'fa'; r.ptsM = r.pts;
+    if (fa.inv) {
+      const R = P => P.map(p => { const q = rot(p); return p.length > 2 ? [q[0], q[1], p[2]] : q; });
+      ['contour', 'path', 'loop', 'pts'].forEach(k => { r[k] = R(r[k]); });
+      if (r.plankC) r.plankC = R(r.plankC);
+      ['Sp', 'E', 'Ap', 'nose', 'noseAct', 'teAct'].forEach(k => { r[k] = rot(r[k]); });
+      r.side = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[r.side];
+    }
+    r.noseRight = C('waNose') === 'right';
+    // Halter kollidiert mit der Schnittbahn? (Maschinenlage: Halter unten, Oberkante blockY + hb)
+    const yTop = blockY() + fa.hb, X = z => fa.inv ? blk.x1 - (z - fa.zA) : blk.x0 + (z - fa.zA);
+    const cutM = r.ptsM.filter(p => p[2] === 'cut' || p[2] === 'enter');
+    fa.holders.forEach(H => {
+      const a = Math.min(X(H.z0), X(H.z0 + H.span)), b = Math.max(X(H.z0), X(H.z0 + H.span));
+      if (cutM.some(p => p[0] > a + 1e-6 && p[0] < b - 1e-6 && p[1] < yTop + 1)) r.warns.push(T('Die Schnittbahn reicht in Halter') + ' ' + H.nr + ' — ' + T('Umfassung verringern oder Profillage prüfen.'));
+    });
+    // Anzeige: Rumpf (alle Segmente; betroffene kräftig), Halter als Rechtecke. Koordinaten Block-lokal.
+    const toL = (x, h) => [x - fa.zA, h - fa.lowAff];
+    const ref = [];
+    fa.F.parts.forEach(p => {
+      const S = AusFA.silhouette(p, 24), on = fa.aff.indexOf(p) >= 0;
+      if (fa.manual && !on) return;   // gewählte Segmente: nur diese zeigen
+      if (nacHidden().indexOf(p.k) >= 0) return;   // nur in der Ansicht ausgeblendet
+      ref.push({ k: on ? 'sil' : 'dim', pts: S.poly.map(q => toL(q[0], q[1])), label: String(p.k + 1) });
+    });
+    const Hh = blk.h, W = blk.w, R2 = q => fa.inv ? [q[0], Hh - q[1]] : q;   // Anzeige = Seitenansicht aufrecht: Halter oben
+    fa.holders.forEach(H => {
+      const x0 = H.z0 - fa.zA, x1 = x0 + H.span, y0 = -fa.sock, y1 = fa.hb - fa.sock;
+      ref.push({ k: 'jig', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(R2), label: T('Halter') + ' ' + H.nr });
+    });
+    // Rumpfteile für die 3D-Vorschau: die aufbereiteten Querschnitte (Höhe, seitlich — je Segment zentriert).
+    const map = (h, l, z) => [z - fa.zA, h - fa.lowAff, l - fa.latMin];
+    const parts = fa.aff.map(p => ({ A: p.A, B: p.B, span: p.span, z0: p.z0, k: p.k }));
+    // Halter für die 3D-Vorschau (Block-lokal: X = Achse, Y = Höhe, Z = seitlich).
+    const jy = h => fa.inv ? Hh - (h - fa.sock) : h - fa.sock;
+    const jigs = fa.holders.map(H => ({ x0: H.z0 - fa.zA, x1: H.z0 - fa.zA + H.span, A: H.A.loop.map(q => [jy(q[1]), q[0] - fa.latMin]), B: H.B.loop.map(q => [jy(q[1]), q[0] - fa.latMin]) }));
+    r.seg = { W, H: Hh, D: blk.d, L: W, orient: 'fa', flip: false, name: T('Rumpf') + ' · ' + fa.F.name, map, ref, parts, jigs };
+    const e = [blk.x0, blk.y0 - fa.sock, blk.x1, blk.y1 + fa.sock];
+    ref.forEach(L => L.pts.forEach(q => { e[0] = Math.min(e[0], blk.x0 + q[0]); e[1] = Math.min(e[1], blk.y0 + q[1]); e[2] = Math.max(e[2], blk.x0 + q[0]); e[3] = Math.max(e[3], blk.y0 + q[1]); }));
+    r.fa = { inv: fa.inv, segs: fa.aff.map(p => p.k + 1), umf: fa.umf, pct2: fa.pct2, hb: fa.hb, sock: fa.sock, safeTop, holders: fa.holders, plan: fa, ext: e };
+    if (r.shape) faKlotz(r, fa, blk);
+    fa.warns.forEach(w => r.warns.push(w)); fa.notes.forEach(w => r.notes.push(w));
+    r.notes.push(T(fa.inv ? 'Tiefdecker: Rumpf liegt kopfüber in der Maschine, Halter auf der Rumpfoberseite.' : 'Hochdecker/Schulterdecker: Rumpf liegt aufrecht in der Maschine, Halter unten.'));
   }
 
   // ======================================================================
@@ -694,6 +1109,7 @@
   // ======================================================================
   function machineMoves() {
     const r = build(); if (!r || r.empty) return null;
+    if (r.kind === 'nac') return nacMoves(r);
     const blk = r.block, f = r.feed, maxF = state.cfg.maxFeed || 0;
     const outF = App.outsideFeed ? App.outsideFeed() : f;
     const inBlock = (a, b) => {   // Strecke berührt das Blockinnere? (Liang-Barsky)
@@ -708,7 +1124,7 @@
     const multi = parts.length > 1;
     const moves = []; let tmin = 0, cutLen = 0;
     parts.forEach((pt, pi) => {
-      const P = pt.r.pts, kind = pt.r.kind || 'wing'; let title = multi ? (pi + 1) + '/' + parts.length + ' · ' + pt.name : null;
+      const P = pt.r.ptsM || pt.r.pts, kind = pt.r.kind || 'wing'; let title = multi ? (pi + 1) + '/' + parts.length + ' · ' + pt.name : null;
       cutLen += pt.r.cutLen;
       P.forEach((p, i) => {
         if (i === 0) { if (pi === 0) moves.push({ X: p[0], Y: p[1], k: 'start', F: outF }); return; }
@@ -727,6 +1143,7 @@
       moves, res: r,
       meta: {
         kind: r.kind || 'wing', kh: r.kh || null, rect: r.rect || null, fwd: r.fwd,
+        fa: r.fa ? { plank: r.plank || 0, shape: !!r.shape, segs: r.fa.segs, inv: r.fa.inv, n: r.fa.holders.length, hb: r.fa.hb, sock: r.fa.sock, base: blockY(), safeTop: r.fa.safeTop } : null,
         name: r.name, chord: r.chord, angle: r.angle, keep: r.keep, clear: r.clear, kerf: r.k, feed: f, outFeed: outF,
         heat, wireS: heat != null && App.wireSFor ? App.wireSFor(heat) : null,
         block: { w: r.block.w, h: r.block.h, d: r.block.d, x: r.block.x0, y: r.block.y0 },
@@ -790,6 +1207,8 @@
     const r = canvas.getBoundingClientRect(), res = lastRes;
     const b = res && !res.empty ? [0, 0, res.block.x1, res.block.y1] : [0, 0, 300, 150];
     if (res && !res.empty) res.pts.forEach(p => { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); });
+    if (res && !res.empty && res.kind === 'nac' && C('waNacView') === 'top') { const e = nacTopExt(res); b[0] = e[0]; b[1] = e[1]; b[2] = e[2]; b[3] = e[3]; }
+    else if (res && !res.empty && res.fa) { const e = res.fa.ext; b[0] = Math.min(b[0], e[0]); b[1] = Math.min(b[1], e[1]); b[2] = Math.max(b[2], e[2]); b[3] = Math.max(b[3], e[3]); }
     const bw = Math.max(1, b[2] - b[0]), bh = Math.max(1, b[3] - b[1]);
     const top = 120, bottom = 120, availH = Math.max(40, r.height - top - bottom);
     const sc = Math.min((r.width - 70) / bw, availH / bh);
@@ -823,6 +1242,7 @@
       updateInfo(res); return;
     }
     const V = viewCfg(), blk = res.block;
+    if (res.kind === 'nac' && C('waNacView') === 'top') { drawNacTop(res, w, hgt); return; }
     // Block
     if (V.block !== false) { const [ax, ay] = W2S(blk.x0, blk.y1), [bx, by] = W2S(blk.x1, blk.y0);
       ctx.fillStyle = 'rgba(200,170,110,0.07)'; ctx.fillRect(ax, ay, bx - ax, by - ay);
@@ -832,6 +1252,7 @@
     drawSegRef(res, V);
     drawOthers(res);
     if (res.kind === 'canopy') { drawCanopy(res, V, w, hgt, step); return; }
+    if (res.kind === 'nac') { drawNac(res, V, w, hgt); updateInfo(res); return; }
     // Anfahrfläche hervorheben
     if (V.block !== false) { const s = res.side, a = s === 'top' ? [blk.x0, blk.y1, blk.x1, blk.y1] : s === 'bottom' ? [blk.x0, blk.y0, blk.x1, blk.y0] : s === 'right' ? [blk.x1, blk.y0, blk.x1, blk.y1] : [blk.x0, blk.y0, blk.x0, blk.y1];
       const [p1x, p1y] = W2S(a[0], a[1]), [p2x, p2y] = W2S(a[2], a[3]);
@@ -840,6 +1261,7 @@
     ctx.beginPath(); polyPath(res.contour, true);
     if (V.fill) { ctx.fillStyle = res.keep === 'block' ? 'rgba(255,255,255,0.05)' : 'rgba(74,163,255,0.22)'; ctx.fill(); }
     ctx.strokeStyle = '#4aa3ff'; ctx.lineWidth = 1.4; ctx.stroke();
+    if (res.plankC && res.plankC.length > 2) { ctx.beginPath(); polyPath(res.plankC, true); ctx.strokeStyle = 'rgba(74,163,255,0.75)'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.1; ctx.stroke(); ctx.setLineDash([]); }
     // Nase
     if (Math.abs(res.angle) > 1e-6) {   // Drehpunkt Endleiste
       const [tx, ty] = W2S(res.teAct[0], res.teAct[1]); ctx.strokeStyle = '#4aa3ff'; ctx.lineWidth = 1.2;
@@ -907,9 +1329,15 @@
     const sv = res.seg; if (!sv) return;
     const b = res.block, P = q => [b.x0 + q[0], b.y0 + q[1]];
     sv.ref.forEach(L => {
+      const jig = L.k === 'jig', dim = L.k === 'dim';
       ctx.beginPath(); polyPath(L.pts.map(P), true);
-      if (V.fill && L.k !== 'B') { ctx.fillStyle = 'rgba(61,220,132,0.07)'; ctx.fill(); }
-      ctx.strokeStyle = 'rgba(61,220,132,0.85)'; ctx.lineWidth = 1.3; ctx.setLineDash(L.k === 'B' ? [5, 4] : []); ctx.stroke(); ctx.setLineDash([]);
+      if (V.fill && L.k !== 'B') { ctx.fillStyle = jig ? 'rgba(200,120,255,0.16)' : dim ? 'rgba(61,220,132,0.03)' : 'rgba(61,220,132,0.07)'; ctx.fill(); }
+      ctx.strokeStyle = jig ? 'rgba(200,140,255,0.95)' : dim ? 'rgba(61,220,132,0.35)' : 'rgba(61,220,132,0.85)'; ctx.lineWidth = 1.3; ctx.setLineDash(L.k === 'B' || dim ? [5, 4] : []); ctx.stroke(); ctx.setLineDash([]);
+      if (L.label) {
+        let c = [0, 0]; L.pts.forEach(q => { c[0] += q[0]; c[1] += q[1]; }); c = P([c[0] / L.pts.length, c[1] / L.pts.length]);
+        const [x, y] = W2S(c[0], c[1]); ctx.fillStyle = jig ? 'rgba(200,140,255,1)' : dim ? 'rgba(61,220,132,0.5)' : 'rgba(61,220,132,1)'; ctx.font = '10px Segoe UI, sans-serif';
+        ctx.fillText(L.label, x - ctx.measureText(L.label).width / 2, y + 3);
+      }
     });
   }
   // Übrige Ausschnitte grau (Kontur) bzw. blass (Schnittbahn) mit Nummer und Name. Gemeinsamer Block:
@@ -1098,6 +1526,17 @@
     const el = document.getElementById('ausInfo'); if (!el) return;
     if (!res || res.empty) { el.innerHTML = esc(res && res.msg ? res.msg : T('Kein Profil.')); return; }
     const mm = v => v.toFixed(1);
+    if (res.kind === 'nac') {
+      const q = res.nac, f = res.fa;
+      let hn = '<b>' + esc(res.name) + '</b> · ' + T('Gondelachse bei') + ' ' + mm(q.sc) + ' mm ' + T('Spannweite') + ' · ' + T('Gondelbreite') + ' ' + mm(q.w) + ' mm<br>'
+        + T('Schnittebenen') + ' ' + mm(q.sIn) + ' / ' + mm(q.sOut) + ' mm (' + T('Segment') + ' ' + (q.kIn + 1) + (q.kOut !== q.kIn ? '–' + (q.kOut + 1) : '') + ') · ' + T('Sehne Mitte') + ' ' + mm(q.chordC) + ' mm · ' + T('Einstellwinkel') + ' ' + res.angle.toFixed(1) + '°<br>'
+        + T('Eintritt') + ' ' + Math.round(q.fA * 100) + ' % · ' + T('Austritt') + ' ' + Math.round(q.fB * 100) + ' % ' + T('der Sehne ab Nase') + ' · ' + T(f.inv ? 'Gondel über der Fläche' : 'Gondel unter der Fläche') + '<br>'
+        + T('Gondel') + ': ' + T('Segmente') + ' ' + f.segs.join(', ') + ' · ' + T('Halter') + ' ' + f.holders.length + ' × ' + f.hb.toFixed(1) + ' mm ' + T('hoch') + ' · ' + T('Sicherheitshöhe') + ' ' + f.safeTop.toFixed(1) + ' mm<br>'
+        + T('Abbrand') + ' ' + res.k.toFixed(2) + ' mm' + (res.plank > 0 ? ' · ' + T('Beplankung ') + res.plank.toFixed(1) + ' mm' : '') + (res.clear > 0 ? ' · ' + T('Spiel') + ' ' + res.clear.toFixed(2) + ' mm' : '') + ' · ' + T('Vorschub') + ' ' + Math.round(res.feed) + ' mm/min · ' + T('Schnittlänge') + ' ' + (res.cutLen / 1000).toFixed(2) + ' m';
+      if (res.warns.length) hn += '<div style="color:#ffb454;margin-top:4px">' + res.warns.map(w => '⚠ ' + esc(w)).join('<br>') + '</div>';
+      if (res.notes.length) hn += '<div style="color:#8b98a8;margin-top:4px">' + res.notes.map(w => 'ℹ ' + esc(w)).join('<br>') + '</div>';
+      el.innerHTML = hn; return;
+    }
     if (res.kind === 'canopy') {
       const q = res.kh;
       let hc = '<b>' + T('Kabinenhaubenausschnitt') + '</b><br>'
@@ -1114,13 +1553,16 @@
     const rk = res.kind === 'rect', apn = rk ? AP_RECT : AP_NAMES;
     let hh = (rk ? '<b>' + T('Rechteckausschnitt') + ':</b> ' + mm(res.rect.w) + ' × ' + mm(res.rect.h) + ' mm' + (res.rect.r > 0 ? ' · ' + T('Eckenradius') + ' ' + mm(res.rect.r) + ' mm' : '') + '<br>'
         + T('Drehwinkel') + ' ' + res.angle.toFixed(1) + '° · '
-      : '<b>' + T('Profil') + ':</b> ' + esc(res.name) + '<br>'
-        + T('Profiltiefe') + ' ' + mm(res.chord) + ' mm · ' + T('Einstellwinkel') + ' ' + res.angle.toFixed(1) + '° · ')
+      : '<b>' + T(res.shape ? 'Kontur' : 'Profil') + ':</b> ' + esc(res.name) + '<br>'
+        + T(res.shape ? 'Länge' : 'Profiltiefe') + ' ' + mm(res.chord) + ' mm · ' + T('Einstellwinkel') + ' ' + res.angle.toFixed(1) + '° · ')
       + T(res.keep === 'block' ? 'Ausschnitt (Block bleibt)' : rk ? 'Rechteckstück bleibt' : 'Profilstück bleibt') + (res.clear > 0 ? ' · ' + T('Spiel') + ' ' + res.clear.toFixed(2) + ' mm' : '') + '<br>'
       + T('Anfahrt') + ' ' + T(apn[res.ap]) + ' · ' + T(res.dirCW ? 'im Uhrzeigersinn' : 'gegen den Uhrzeigersinn') + ' · '
       + T(res.startPicked ? 'Startpunkt gewählt' : 'Startpunkt automatisch') + '<br>'
       + T('Abbrand') + ' ' + res.k.toFixed(2) + ' mm · ' + T('Vorschub') + ' ' + Math.round(res.feed) + ' mm/min · '
       + T('Schnittlänge') + ' ' + (res.cutLen / 1000).toFixed(2) + ' m (~' + (res.cutLen / Math.max(1, res.feed)).toFixed(1) + ' min)';
+    if (res.fa) hh += '<br>' + T('Rumpf') + ': ' + T('Segmente') + ' ' + res.fa.segs.join(', ') + ' · ' + T(res.fa.inv ? 'Rumpf kopfüber (Tiefdecker)' : 'Rumpf aufrecht (Hochdecker)') + ' · '
+      + T('Halter') + ' ' + res.fa.holders.length + ' × ' + res.fa.hb.toFixed(1) + ' mm ' + T('hoch') + ' · ' + T('Sicherheitshöhe') + ' ' + res.fa.safeTop.toFixed(1) + ' mm'
+      + (res.plank > 0 ? ' · ' + T('Beplankung ') + res.plank.toFixed(1) + ' mm' : '') + (res.noseCut ? ' · ' + T('Nase freigeschnitten') : '') + (res.klotz ? ' · ' + T('Klotz ') + res.klotz.W.toFixed(1) + ' mm ' + T('breit') : '');
     hh += sharedLine(res);
     if (res.warns.length) hh += '<div style="color:#ffb454;margin-top:4px">' + res.warns.map(w => '⚠ ' + esc(w)).join('<br>') + '</div>';
     if (res.notes.length) hh += '<div style="color:#8b98a8;margin-top:4px">' + res.notes.map(w => 'ℹ ' + esc(w)).join('<br>') + '</div>';
@@ -1269,16 +1711,16 @@
     const nr = (body, label, k, opt) => numRow(body, label, () => num(k, DEF[k]), v => { S(k, v); upd(opt && opt.side); }, Object.assign({ norender: true }, opt || {}));
     const sel = (body, label, k, opts, h, sideRebuild) => selectRow(body, label, opts, () => C(k), v => { S(k, v); upd(sideRebuild); }, h);
     const res = lastRes && !lastRes.empty ? lastRes : null;
-    const kindRow = body => selectRow(body, 'Art des Ausschnitts', [['wing', 'Tragflächenausschnitt (Profil)'], ['rect', 'Rechteckausschnitt'], ['canopy', 'Kabinenhaubenausschnitt']], kindOf,
-      v => { S('waKind', v); S('waStart', null); pickMode = false; hover = null; lastRes = null; view = null; syncBar(); upd(true); },
+    const kindRow = body => selectRow(body, 'Art des Ausschnitts', [['wing', 'Tragflächenausschnitt (Profil)'], ['fa', 'Ausschnitt am Rumpf (mit Haltern)'], ['rect', 'Rechteckausschnitt'], ['canopy', 'Kabinenhaubenausschnitt']], kindOf,
+      v => { const was = C('waKind'); S('waKind', v); S('waStart', null); if (v === 'fa' && was !== 'fa') faDefaults(); pickMode = false; hover = null; lastRes = null; view = null; syncBar(); upd(true); },
       'Tragflächenausschnitt: ein Profil als Loch oder Profilstück. Rechteckausschnitt: ein Rechteck (Breite, Höhe, Eckenradius, Drehwinkel) als Loch oder Rechteckstück. Kabinenhaubenausschnitt: offener Schnitt aus vorderer, unterer („waagrechter") und hinterer Linie mit Übergangsradien.');
     listSidebar(side);
-    segSidebar(side);
+    if (isFA()) faSidebar(side, nr, sel, res); else segSidebar(side);
     if (isCanopy()) { canopySidebar(side, nr, sel, res, kindRow); return; }
-    const rk = isRectKind(), pfx = rk ? 'Rechteckausschnitt' : 'Tragflächenausschnitt';
+    const rk = isRectKind(), pfx = rk ? 'Rechteckausschnitt' : isFA() ? 'Ausschnitt' : 'Tragflächenausschnitt';
 
     // --- Profil bzw. Rechteck ---------------------------------------------------
-    const g1 = grp(rk ? 'Rechteckausschnitt: Maße' : 'Tragflächenausschnitt: Profil', true, TAB, { key: 'wa_prof' });
+    const g1 = grp(rk ? 'Rechteckausschnitt: Maße' : isFA() && C('waFaSrc') === 'dxf' ? 'Ausschnitt: Kontur aus DXF' : isNac() ? 'Ausschnitt: Tragfläche an der Gondel' : isFA() ? 'Ausschnitt: Profil' : 'Tragflächenausschnitt: Profil', true, TAB, { key: 'wa_prof' });
     kindRow(g1.body);
     if (rk) {
       const rs = (label, k, opt) => numRow(g1.body, label, () => num(k, DEF[k]), v => { S(k, v); S('waStart', null); upd(true); }, Object.assign({ norender: true }, opt));
@@ -1286,7 +1728,12 @@
       rs('Höhe (mm)', 'rcH', { step: 1, min: 0.1, hint: 'Senkrechte Seite des Rechtecks.' });
       rs('Eckenradius (mm)', 'rcR', { step: 0.5, min: 0, hint: '0 = scharfe Ecken; höchstens die halbe kürzere Seite.' });
       nr(g1.body, 'Drehwinkel (°)', 'waAngle', { step: 0.5, hint: 'Drehung um die Rechteckmitte: positiv = linke Seite hoch (im Uhrzeigersinn).' });
+    } else if (isNac()) {
+      nacRows(g1.body, nr, sel);
+    } else if (isFA() && C('waFaSrc') === 'dxf') {
+      faShapeRows(g1.body, nr, sel);
     } else {
+    if (isFA()) faSrcRow(g1.body);
     sel(g1.body, 'Profil', 'waSrc', [['root', 'Wurzelprofil der Tragfläche'], ['own', 'eigenes Profil'], ['rect', 'Rechteck (z. B. Plattenleitwerk)']],
       'Wurzelprofil: Profil und Profiltiefe der Wurzelrippe aus dem Tragflächendesigner (ändert sich mit). Eigenes Profil: .dat-Datei oder Profildatenbank, Profiltiefe frei. Rechteck: Länge, Dicke und Eckenradius frei, z. B. für ein Plattenleitwerk.', true);
     const isRect = C('waSrc') === 'rect';
@@ -1317,15 +1764,17 @@
     } else {
       const L = wings();
       if (L.length > 1) {
-        const opts = L.map((w, i) => [w.id, wingLabel(i)]);
-        selectRow(g1.body, 'Tragfläche', opts, () => (C('waWing') && L.some(w => w.id === C('waWing'))) ? C('waWing') : (L[state.activeWing] || L[0]).id,
+        // Wert = feste uid der Tragfläche (bleibt beim Speichern/Laden gültig); alte Sitzungs-ids werden erkannt.
+        const key = w => w.uid || w.id;
+        const opts = L.map((w, i) => [key(w), wingLabel(i)]);
+        selectRow(g1.body, 'Tragfläche', opts, () => { const id = C('waWing'), w = id && L.find(x => x.uid === id || x.id === id); return w ? key(w) : key(L[state.activeWing] || L[0]); },
           v => { S('waWing', v); S('waStart', null); upd(true); });
       }
       const w = wingRec().root;
       hint(g1.body, T('Wurzelprofil: ') + ((w && w.profile && w.profile.name) || '—') + ' · ' + T('Profiltiefe ') + ((w && +w.chord) || 0).toFixed(1) + ' mm');
       nr(g1.body, 'Maßstab (%)', 'waScale', { step: 1, min: 1, hint: '100 % = Profiltiefe der Wurzelrippe.' });
     }
-    nr(g1.body, 'Einstellwinkel (°)', 'waAngle', { step: 0.5, hint: 'Drehung um die Endleiste (sie bleibt stehen): positiv = Nase hoch.' });
+    nr(g1.body, 'Einstellwinkel (°)', 'waAngle', { step: isFA() ? 0.1 : 0.5, hint: 'Drehung um die Endleiste (sie bleibt stehen): positiv = Nase hoch.' });
     sel(g1.body, 'Nase zeigt nach', 'waNose', [['left', 'links'], ['right', 'rechts']], 'Ansicht von vorne auf die Maschine. „Vorne" bei der Anfahrt ist immer die Nasenseite.');
     if (!isRect) sel(g1.body, 'Profil spiegeln', 'waFlip', [['no', 'nein'], ['yes', 'ja (Oberseite unten)']], 'Spiegelt das Profil an der Sehne: die Oberseite liegt unten. Nase und Endleiste bleiben an ihrem Platz, der Einstellwinkel zählt weiter positiv = Nase hoch.');
     if (!isRect) nr(g1.body, 'Punkte der Kontur', 'waPts', { step: 10, min: 40, max: 1000, int: true });
@@ -1333,9 +1782,10 @@
     side.appendChild(g1.g);
 
     // --- Block & Lage ---------------------------------------------------------
-    const g2 = grp(pfx + ': Block & Lage', false, TAB, { key: 'wa_block' });
+    const g2 = grp(isNac() ? 'Ausschnitt: Lage an der Gondel' : isFA() ? 'Ausschnitt: Lage im Rumpf' : pfx + ': Block & Lage', isFA(), TAB, { key: isFA() ? 'wa_fa_pos' : 'wa_block' });
     sel(g2.body, 'Was bleibt stehen', 'waKeep', [['block', 'Block (Ausschnitt = Loch)'], ['profile', rk ? 'Rechteckstück' : 'Profilstück']],
       'Bestimmt die Seite des Abbrands: beim Ausschnitt läuft der Draht um den halben Abbrand innerhalb der Kontur (das Loch wird genau so groß wie das Profil plus Spiel), beim Profilstück außerhalb.', true);
+    if (isFA()) nr(g2.body, 'Beplankung (mm, auf das Profil)', 'waFaPlank', { step: 0.1, min: 0, hint: 'Stärke der Beplankung, die AUF den Schaumkern kommt (z. B. 1 mm Balsa). Sie wird auf das Profil bzw. die Kontur aufgerechnet, nicht vom Kern abgezogen — der Ausschnitt wird ringsum um diesen Betrag größer. Gestrichelt = Profil mit Beplankung.' });
     if (C('waKeep') !== 'profile') nr(g2.body, 'Spiel (mm)', 'waClear', { step: 0.1, min: 0, hint: rk ? 'Ausschnitt ringsum um diesen Betrag größer als das Rechteck (Passung, Kleber).' : 'Ausschnitt ringsum um diesen Betrag größer als das Profil (Passung, Beplankung, Kleber).' });
     if (App.matOptions) {
       const mo = [['', '— kein Werkstoff —']].concat(App.matOptions());
@@ -1345,9 +1795,28 @@
     sel(g2.body, 'Abbrand', 'waKerfMode', [['mat', 'aus Werkstoff-Kalibrierung'], ['manual', 'manuell'], ['off', 'aus (0)']], null, true);
     if (C('waKerfMode') === 'manual') nr(g2.body, 'Abbrand (Schnittspalt, mm)', 'waKerf', { step: 0.05, min: 0 });
     else hint(g2.body, T('Abbrand aktuell: ') + kerf().toFixed(2) + ' mm');
+    if (isFA()) {
+      const F = AusFA.prep(C('waFaFus'), C('waFaDown')), fs = F ? faSel(F) : null, k1 = fs ? fs[0] + 1 : 1;
+      const stp = [10, 1, 0.1].indexOf(num('waFaStep', 1)) >= 0 ? num('waFaStep', 1) : 1, rd = v => Math.round(v * 10) / 10;
+      selectRow(g2.body, 'Schrittweite beim Verschieben', [['10', '10 mm'], ['1', '1 mm'], ['0.1', '0,1 mm']], () => String(stp), v => { S('waFaStep', +v); upd(true); },
+        'Gilt für die Pfeile in den Feldern und für die Schiebetasten ◀ ▶ ▲ ▼.');
+      numRow(g2.body, 'Nase ↔ Beginn Segment ' + k1 + ' (mm, entlang der Rumpfachse)', () => num('waPosX', 0), v => { S('waPosX', rd(v)); upd(false); },
+        { norender: true, step: stp, hint: 'Seitenansicht des aufrechten Rumpfs, Segment ' + k1 + ' links. Gilt für das ungedrehte Profil (Einstellwinkel 0°); gedreht wird um die Endleiste.' });
+      sel(g2.body, 'Höhe bezogen auf', 'waYRef', [['nose', 'Nase'], ['low', 'tiefster Profilpunkt (Unterseite)']], 'Welcher Punkt des Profils in der angegebenen Höhe über dem tiefsten Rumpfpunkt liegt.', true);
+      numRow(g2.body, isNac() ? 'Nasenhöhe (Mitte) über tiefstem Gondelpunkt (mm)' : C('waYRef') === 'low' ? 'Profilunterseite über tiefstem Rumpfpunkt (mm)' : 'Nasenhöhe über tiefstem Rumpfpunkt (mm)', () => num('waPosY', 0), v => { S('waPosY', rd(v)); upd(false); },
+        { norender: true, step: stp, hint: 'Liegt das Profil in der unteren Rumpfhälfte, gilt es als Tiefdecker: der Rumpf kommt kopfüber in die Maschine, die Halter auf die Oberseite.' });
+      const pad = document.createElement('div'); pad.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0;align-items:center';
+      const t = document.createElement('span'); t.style.cssText = 'font-size:11px;opacity:.8'; t.textContent = T('Profil verschieben') + ' (' + (stp === 0.1 ? '0,1' : String(stp)) + ' mm):'; pad.appendChild(t);
+      [['◀', 'nach vorne (zur Rumpfspitze)', 'waPosX', -1], ['▶', 'nach hinten', 'waPosX', 1], ['▲', 'nach oben', 'waPosY', 1], ['▼', 'nach unten', 'waPosY', -1]].forEach(([s, tip, k, d]) => {
+        const b = document.createElement('button'); b.textContent = s; b.title = T(tip); b.style.minWidth = '34px';
+        b.onclick = () => { S(k, rd(num(k, 0) + d * stp)); S('waStart', null); upd(true); }; pad.appendChild(b);
+      });
+      g2.body.appendChild(pad);
+    } else {
     blockRows(g2.body, nr, rk ? 'Rand um das Rechteck (mm, bei auto)' : 'Rand um das Profil (mm, bei auto)');
     sel(g2.body, rk ? 'Lage des Rechtecks' : 'Lage des Profils', 'waPosMode', [['center', 'mittig im Block'], ['manual', 'Abstand angeben']], null, true);
-    if (C('waPosMode') === 'manual' && rk) {
+    }
+    if (isFA()) { /* Lage oben */ } else if (C('waPosMode') === 'manual' && rk) {
       nr(g2.body, 'Linke Kante ↔ linke Blockseite (mm)', 'waPosX', { step: 1, hint: 'Beide Werte gelten für das ungedrehte Rechteck (Drehwinkel 0°); gedreht wird um die Mitte. Die Maße in der Ansicht zeigen die linke untere Ecke des gedrehten Rechtecks.' });
       nr(g2.body, 'Unterkante über Blockunterkante (mm)', 'waPosY', { step: 1 });
     } else if (C('waPosMode') === 'manual') {
@@ -1355,14 +1824,17 @@
       sel(g2.body, 'Höhe bezogen auf', 'waYRef', [['nose', 'Nase'], ['low', 'tiefster Profilpunkt (Unterseite)']], 'Welcher Punkt des Profils in der angegebenen Höhe über der Blockunterkante liegt.', true);
       nr(g2.body, C('waYRef') === 'low' ? 'Profilunterseite über Blockunterkante (mm)' : 'Nasenhöhe über Blockunterkante (mm)', 'waPosY', { step: 1 });
     }
-    if (C('waPosMode') === 'manual') xRefRow(g2.body, sel);
+    if (C('waPosMode') === 'manual' && !isFA()) xRefRow(g2.body, sel);
     hint(g2.body, 'Blocklage (Abstand X/Y vom Nullpunkt, Lage zwischen den Portalen) und Vorschub stellt der Reiter „G-Code" ein.');
     side.appendChild(g2.g);
+    if (isNac()) { nacPathGroup(side, nr, res); return; }
 
     // --- Anfahrt, Startpunkt & Richtung ------------------------------------------
     const g3 = grp(pfx + ': Anfahrt, Startpunkt & Richtung', true, TAB, { key: 'wa_path' });
-    sel(g3.body, 'Anfahrt', 'waApproach', rk ? [['top', 'von oben'], ['bottom', 'von unten'], ['front', 'von links'], ['rear', 'von rechts']] : [['top', 'von oben'], ['bottom', 'von unten'], ['front', 'von vorne (Nasenseite)'], ['rear', 'von hinten (Endleistenseite)']],
+    sel(g3.body, 'Anfahrt', 'waApproach', isFA() ? [['top', 'von oben'], ['front', 'von vorne (Nasenseite)'], ['rear', 'von hinten (Endleistenseite)']] : rk ? [['top', 'von oben'], ['bottom', 'von unten'], ['front', 'von links'], ['rear', 'von rechts']] : [['top', 'von oben'], ['bottom', 'von unten'], ['front', 'von vorne (Nasenseite)'], ['rear', 'von hinten (Endleistenseite)']],
       'Blockfläche, durch die der Draht einfährt: senkrecht zur Fläche bis auf Höhe bzw. Lage des Startpunkts, dann zum Startpunkt; nach dem Umlauf auf demselben Weg hinaus.');
+    if (isFA()) sel(g3.body, 'Nase freischneiden', 'waFaNose', [['off', 'nein'], ['on', 'ja — an der Nase senkrecht hinaus und zurück']],
+      'Der Draht fährt an der Profilnase senkrecht nach oben aus dem Rumpf, zurück zur Nase und schneidet dann den Rest des Profils. So ist das ausgeschnittene Stück an der Nase getrennt; die Reste lassen sich für den Rumpfübergang verwenden.', true);
     nr(g3.body, 'Anfahrt-Abstand zur Blockfläche (mm)', 'waApproachDist', { step: 1, min: 0, hint: 'Bis zu diesem Punkt vor der Blockfläche fährt der Draht in Luft.' });
     { const ws = C('waStart');
       hint(g3.body, ws != null
@@ -1617,7 +2089,279 @@
     L.splice(a, 1); const i = Math.max(0, a - 1);
     loadSnap(L[i].cfg); delete L[i].cfg; state.cfg.waActive = i; afterSwap();
   }
-  const KIND_NAMES = { wing: 'Tragflächenausschnitt', rect: 'Rechteckausschnitt', canopy: 'Kabinenhaubenausschnitt' };
+  const KIND_NAMES = { wing: 'Tragflächenausschnitt', fa: 'Ausschnitt am Rumpf', rect: 'Rechteckausschnitt', canopy: 'Kabinenhaubenausschnitt' };
+
+  // ---------- Flächenaufnahme am Rumpf: Seitenleiste, Vorgaben, Halter ----------
+  // Rumpf-Satz raten: Name mit „Rumpf", sonst der aktive DXF-Satz.
+  // Gondel-Satz raten: Name mit „Gondel"/„Nacelle"/„Triebwerk", ohne Ausschnitt/Vorrichtung.
+  function nacGuessSet() {
+    const L = AusFA.dxfSets(); if (!L.length) return null;
+    const score = e => { const n = String(e.name || '').toLowerCase(); let v = 0;
+      if (/gondel|nacelle|triebwerk|engine/.test(n)) v += 3; if (/ausschnitt|vorrichtung|halter|aussch/.test(n)) v -= 3; return v; };
+    const b = L.slice().sort((a, c) => score(c) - score(a))[0];
+    return score(b) > 0 ? b.uid : null;
+  }
+  function nacDefaults() {
+    const u = nacGuessSet(); if (u) faLoad(u);
+    S('waFaSegs', null); S('waFaHide', null); S('waAngle', 0); S('waKeep', 'block');
+    const F = AusFA.prep(C('waFaFus'), C('waFaDown')), st = window.AusNac ? AusNac.stations(nacWingIdx()) : null;
+    if (st && st.length > 1) S('waNacZ', Math.round(st[st.length - 1].z * 0.3));
+    if (F) { const hs = F.parts.map(p => p.hi).sort((a, b) => a - b); S('waPosX', Math.round(F.L * 0.3)); S('waPosY', Math.round(hs[Math.floor(hs.length / 2)] || F.H)); }
+  }
+  function nacRows(body, nr, sel) {
+    faSrcRow(body);
+    const L = wings();
+    if (L.length > 1) {
+      const key = w => w.uid || w.id;
+      selectRow(body, 'Tragfläche', L.map((w, i) => [key(w), wingLabel(i)]), () => { const w = L[nacWingIdx()]; return w ? key(w) : ''; }, v => { S('waWing', v); upd(true); },
+        'Die Tragfläche, an der die Gondel hängt. Ihr Querschnitt wird an beiden Gondelseiten aus Pfeilung, Schränkung und V-Form berechnet.');
+    }
+    selectRow(body, 'Ansicht', [['side', 'Seitenansicht der Gondel'], ['top', 'Draufsicht der Tragfläche']], () => C('waNacView') === 'top' ? 'top' : 'side',
+      v => { S('waNacView', v); view = null; upd(true); }, 'Draufsicht: Tragfläche mit Segmenten und die Gondelteile — dort die Lage in Spannweitenrichtung festlegen. Seitenansicht: Höhe, Lage längs und Einstellwinkel.');
+    const st = AusNac.stations(nacWingIdx());
+    if (st && st.length > 2) {
+      const n = st.length - 1, cur = nacWSel(st), row = document.createElement('div'); row.style.cssText = 'display:flex;gap:4px 10px;flex-wrap:wrap;align-items:center;margin:4px 0';
+      const lb = document.createElement('span'); lb.textContent = T('Tragflächensegmente'); lb.style.width = '100%';
+      lb.title = T('Die Segmente der Tragfläche, an denen die Gondel sitzt: aus ihnen kommt der Querschnitt, und nur sie zeigt die Draufsicht. Keine Auswahl = alle.'); row.appendChild(lb);
+      for (let k = 0; k < n; k++) {
+        const l = document.createElement('label'); l.style.cssText = 'display:inline-flex;gap:3px;align-items:center;cursor:pointer';
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = cur ? cur.indexOf(k) >= 0 : true;
+        cb.onchange = () => {
+          let base = cur ? cur.slice() : Array.from({ length: n }, (_, i) => i);
+          base = base.filter(x => x !== k); if (cb.checked) base.push(k);
+          if (!base.length) { cb.checked = true; return; }
+          S('waNacWSegs', base.length >= n ? null : base.sort((a, b) => a - b)); view = null; upd(true);
+        };
+        l.appendChild(cb); l.appendChild(document.createTextNode('S' + (k + 1))); row.appendChild(l);
+      }
+      body.appendChild(row);
+    }
+    const stp = [10, 1, 0.1].indexOf(num('waFaStep', 1)) >= 0 ? num('waFaStep', 1) : 1, rd = v => Math.round(v * 10) / 10;
+    numRow(body, 'Gondelachse ab Wurzel (mm, Spannweite)', () => num('waNacZ', 0), v => { S('waNacZ', rd(v)); upd(false); },
+      { norender: true, step: stp, hint: 'Lage der Gondel in Spannweitenrichtung: Abstand ihrer Mittelachse von der Wurzelrippe. Die Schnittebenen liegen an den beiden Gondelseiten.' });
+    const pad = document.createElement('div'); pad.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0;align-items:center';
+    const t = document.createElement('span'); t.style.cssText = 'font-size:11px;opacity:.8'; t.textContent = T('Gondel verschieben') + ' (' + (stp === 0.1 ? '0,1' : String(stp)) + ' mm):'; pad.appendChild(t);
+    [['◀ ' + T('Wurzel'), 'Richtung Wurzel', -1], [T('außen') + ' ▶', 'Richtung Außenende', 1]].forEach(([lb, tip, d]) => {
+      const b = document.createElement('button'); b.textContent = lb; b.title = T(tip);
+      b.onclick = () => { S('waNacZ', rd(num('waNacZ', 0) + d * stp)); upd(true); }; pad.appendChild(b);
+    });
+    body.appendChild(pad);
+    // Seitenansicht: Gondel gegenüber der Fläche hoch/runter bzw. vor/zurück (= Fläche entgegengesetzt).
+    const pad2 = document.createElement('div'); pad2.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0;align-items:center';
+    const t2 = document.createElement('span'); t2.style.cssText = 'font-size:11px;opacity:.8'; t2.textContent = T('Gondel in der Seitenansicht') + ' (' + (stp === 0.1 ? '0,1' : String(stp)) + ' mm):'; pad2.appendChild(t2);
+    [['▲', 'Gondel nach oben (näher an die Fläche bzw. in sie hinein)', 'waPosY', -1], ['▼', 'Gondel nach unten', 'waPosY', 1], ['◀', 'Gondel nach vorne', 'waPosX', 1], ['▶', 'Gondel nach hinten', 'waPosX', -1]].forEach(([lb, tip, k, d]) => {
+      const b = document.createElement('button'); b.textContent = lb; b.title = T(tip); b.style.minWidth = '34px';
+      b.onclick = () => { S(k, rd(num(k, 0) + d * stp)); upd(true); }; pad2.appendChild(b);
+    });
+    body.appendChild(pad2);
+    numRow(body, 'Einstellwinkel zur Gondel (°)', () => num('waAngle', 0), v => { S('waAngle', Math.round(v * 10) / 10); upd(false); },
+      { norender: true, step: 0.1, hint: 'Drehung der Tragfläche gegenüber der Gondelachse um die Nase des mittleren Querschnitts: positiv = Nase hoch.' });
+    nr(body, 'Eintritt (% der Sehne ab Nase, Profiloberseite)', 'waNacIn', { step: 1, min: 0, max: 100, hint: 'Hier kommt der Draht senkrecht von oben auf die Profiloberseite (100 % = Endleiste) und fährt ab da die ganze Profilbahn ab: oben nach hinten, um die Endleiste, unten nach vorne, um die Nase, oben zurück.' });
+    nr(body, 'Austritt (% der Sehne ab Nase, Profiloberseite)', 'waNacOut', { step: 1, min: 0, max: 100, hint: 'Hier verlässt der Draht die Profiloberseite senkrecht nach oben. Ein- und Austritt liegen immer auf der Oberseite (Gondel über der Fläche: auf der Unterseite — in der Maschine kopfüber, also ebenfalls oben).' });
+    sel(body, 'Wurzelseite der Gondel am', 'waNacSide', [['left', 'linken Portal'], ['right', 'rechten Portal']], 'Welche Gondelseite (zur Wurzel hin) in der Maschine links liegt. Liegt die Gondel kopfüber, tauscht AIFC die Seiten selbst.', true);
+    const F = AusFA.prep(C('waFaFus'), C('waFaDown'));
+    if (F && F.parts.length > 1) {
+      const hide = nacHidden(), row = document.createElement('div'); row.style.cssText = 'display:flex;gap:4px 10px;flex-wrap:wrap;align-items:center;margin:4px 0';
+      const lb = document.createElement('span'); lb.textContent = T('In der Ansicht zeigen'); lb.style.width = '100%';
+      lb.title = T('Nur für die Ansicht: Segmente ausblenden, um die Höhe des Ausschnitts besser zu sehen. Auf Schnitt und Halter hat das keinen Einfluss.'); row.appendChild(lb);
+      F.parts.forEach(p => {
+        const l = document.createElement('label'); l.style.cssText = 'display:inline-flex;gap:3px;align-items:center;cursor:pointer';
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = hide.indexOf(p.k) < 0;
+        cb.onchange = () => { const h = hide.filter(k => k !== p.k); if (!cb.checked) h.push(p.k); S('waFaHide', h.length ? h : null); upd(false); };
+        l.appendChild(cb); l.appendChild(document.createTextNode(String(p.k + 1))); row.appendChild(l);
+      });
+      body.appendChild(row);
+    }
+  }
+  function nacPathGroup(side, nr, res) {
+    const g3 = grp('Ausschnitt: Anfahrt & Bahn', true, TAB, { key: 'wa_path' });
+    hint(g3.body, 'Der Draht fährt vom Nullpunkt auf Sicherheitshöhe, über den Eintritt, senkrecht hinunter auf die Profiloberseite und fährt ab da die ganze Profilbahn ab (mit Abbrand, Beplankung und Spiel): nach hinten, um die Endleiste, unten nach vorne, um die Nase, oben zurück bis zum Austritt, dort senkrecht nach oben hinaus — dann zurück zum Nullpunkt. 4-Achs: an beiden Gondelseiten der dortige Tragflächenquerschnitt, auf die Portale verlängert.');
+    if (res && res.warns && res.warns.length) res.warns.forEach(w => App.warn ? App.warn(g3.body, w) : hint(g3.body, w));
+    if (document.getElementById('gcodeView')) {
+      const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:6px 0';
+      const b = document.createElement('button'); b.className = 'primary'; b.textContent = T('⚙ G-Code'); b.title = T('Zum Reiter „G-Code" wechseln, Quelle „Ausschnitte"');
+      b.onclick = () => { const t = document.getElementById('ausToGcode'); if (t) t.click(); }; bar.appendChild(b);
+      g3.body.appendChild(bar);
+    }
+    side.appendChild(g3.g);
+  }
+  function faGuessSet() {
+    const L = AusFA.dxfSets(); if (!L.length) return null;
+    const act = App.Projekt ? App.Projekt.sets('dxf').active : null;
+    const score = e => { const n = String(e.name || '').toLowerCase(); let v = 0;
+      if (/rumpf|fuselage/.test(n)) v += 2; if (/^(rumpf|fuselage)/.test(n)) v += 1; if (/dxf/.test(n)) v += 1;
+      if (/abricht|vorrichtung|ausschnitt|halter|haube|canopy|gondel|test|trag|leitwerk/.test(n)) v -= 3; if (e.uid === act) v += 0.5; return v; };
+    return L.slice().sort((a, b) => score(b) - score(a))[0].uid;
+  }
+  function faLoad(uid) {
+    const f = AusFA.capture(uid);
+    if (!f) { if (App.toast) App.toast(T('Rumpf ließ sich nicht übernehmen — im DXF-Satz fehlen synchronisierte Segmente.')); return false; }
+    S('waFaFus', f); S('waStart', null); lastRes = null; view = null; return true;
+  }
+  function faSrcRow(body) {
+    selectRow(body, 'Form des Ausschnitts', [['wing', 'Tragflächenprofil'], ['dxf', 'Kontur aus DXF (z. B. Kabinenhaube)'], ['nac', 'Tragfläche an der Gondel (4-Achs)']], () => ['dxf', 'nac'].indexOf(C('waFaSrc')) >= 0 ? C('waFaSrc') : 'wing',
+      v => { S('waFaSrc', v); S('waStart', null); if (v === 'nac') nacDefaults(); if (v === 'dxf') { S('waYRef', 'low'); if (!C('waFaShape')) faShapeGuess(); } lastRes = null; view = null; upd(true); },
+      'Tragflächenprofil: Wurzelprofil bzw. eigenes Profil. Kontur aus DXF: eine geschlossene Kontur (z. B. die Seitenansicht der Kabinenhaube) aus einer DXF-Datei oder einem DXF-Satz des Projekts — Lage, Segmente und Halter wie bei der Tragfläche.');
+  }
+  // Schleifen eines DXF-Satzes (aktiv: live, ruhend: gespeicherte Daten) → { Layer: [[[x,y],…], …] }
+  function setLoops(uid) {
+    const P = App.Projekt; if (!P) return null;
+    const ps = P.sets('dxf'), e = ps.list.find(x => x.uid === uid); if (!e) return null;
+    const L = uid === ps.active ? state.dxf.layers : (e.data && e.data.dxf && e.data.dxf.layers), out = {};
+    if (!L) return null;
+    Object.keys(L).forEach(k => {
+      out[k] = (L[k] || []).map(lp => Array.isArray(lp) ? lp.map(p => Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y]) : (lp.pts || []).map(p => Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y])).filter(a => a.length >= 3);
+    });
+    return out;
+  }
+  const loopLen = P => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += Math.hypot(b[0] - a[0], b[1] - a[1]); } return s; };
+  // Größte Schleife (wahlweise eines Layers) als Kontur übernehmen.
+  function faShapeFrom(layers, name, layer, setUid) {
+    let best = null, bl = -1, bk = null;
+    Object.keys(layers || {}).forEach(k => { if (layer && k !== layer) return; layers[k].forEach(P => { const l = loopLen(P); if (l > bl) { bl = l; best = P; bk = k; } }); });
+    if (!best) { if (App.toast) App.toast(T('In der DXF wurde keine geschlossene Kontur gefunden.')); return false; }
+    S('waFaShape', { name, pts: best.map(p => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]), layer: bk, set: setUid || null });
+    S('waStart', null); lastRes = null; view = null; return true;
+  }
+  function faShapeGuess() {
+    const L = AusFA.dxfSets(), e = L.find(x => /haube|canopy|cockpit/i.test(x.name || ''));
+    if (e) faShapeFrom(setLoops(e.uid), e.name, null, e.uid);
+  }
+  async function faShapeLoad() {
+    try {
+      let f = null;
+      if (App.pickTextFile && App.FS_SUPPORTED) f = await App.pickTextFile({ 'application/dxf': ['.dxf'] }, 'ldDxfFa');
+      else f = await new Promise(res => {
+        const i = document.createElement('input'); i.type = 'file'; i.accept = '.dxf';
+        i.onchange = async () => { const x = i.files[0]; res(x ? { name: x.name, text: await x.text() } : null); };
+        i.click();
+      });
+      if (!f) return;
+      const d = Dxf.parse(f.text), L = {};
+      Object.keys(d.layers).forEach(k => { L[k] = d.layers[k].filter(lp => lp.length >= 3).map(lp => lp.map(p => [p.x, p.y])); });
+      if (faShapeFrom(L, f.name.replace(/\.[^.]+$/, ''), null, null)) { const sh = C('waFaShape'); sh.layers = Object.keys(L).filter(k => L[k].length); sh.file = L; upd(true); }
+    } catch (e) { if (e && e.name !== 'AbortError' && App.toast) App.toast(T('DXF nicht lesbar.')); }
+  }
+  function faShapeRows(body, nr, sel) {
+    faSrcRow(body);
+    const sh = C('waFaShape');
+    hint(body, sh ? T('Kontur: ') + sh.name + (sh.layer ? ' · ' + T('Layer') + ' ' + sh.layer : '') + ' · ' + sh.pts.length + ' ' + T('Punkte') : 'Noch keine Kontur geladen.');
+    const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0';
+    const b = document.createElement('button'); b.textContent = T('📂 DXF laden…'); b.title = T('DXF-Datei mit der Kontur laden (größte geschlossene Kontur wird übernommen)'); b.onclick = faShapeLoad; bar.appendChild(b);
+    body.appendChild(bar);
+    const sets = AusFA.dxfSets();
+    if (sets.length) selectRow(body, 'oder aus DXF-Satz', [['', '—']].concat(sets.map(e => [e.uid, e.name])), () => (sh && sh.set) || '',
+      v => { const e = sets.find(x => x.uid === v); if (e && faShapeFrom(setLoops(v), e.name, null, v)) upd(true); },
+      'Kontur aus einem DXF-Satz dieses Projekts übernehmen (größte geschlossene Kontur).');
+    // Layer wählen (Datei bzw. Satz)
+    const lay = sh ? (sh.set ? setLoops(sh.set) : sh.file) : null;
+    if (lay && Object.keys(lay).filter(k => lay[k].length).length > 1)
+      selectRow(body, 'Layer', Object.keys(lay).filter(k => lay[k].length).map(k => [k, k]), () => sh.layer || '',
+        v => { const keepSet = sh.set, keepFile = sh.file, nm = sh.name; if (faShapeFrom(lay, nm, v, keepSet)) { if (keepFile) C('waFaShape').file = keepFile; upd(true); } });
+    sel(body, 'Kontur spiegeln', 'waFaShapeMir', [['no', 'nein'], ['x', 'vorne ↔ hinten'], ['y', 'oben ↔ unten'], ['xy', 'beides (= 180° gedreht)']], 'Wenn die Kontur in der DXF anders liegt als in der Seitenansicht: vorne (Rumpfspitze) ist links, oben ist oben.', true);
+    nr(body, 'Maßstab (%)', 'waScale', { step: 1, min: 1, hint: '100 % = Maße wie in der DXF (mm).' });
+    numRow(body, 'Breite des Klotzes (mm, 0 = automatisch)', () => num('waFaShapeW', 0), v => { S('waFaShapeW', Math.max(0, Math.round(v * 10) / 10)); upd(true); },
+      { norender: true, step: 1, min: 0, hint: 'Die Kontur ist die Seitenansicht des Klotzes; er wird virtuell um diese Breite extrudiert, mittig zur Rumpfachse. Wo er den Rumpf schneidet, ist der Ausschnitt. Automatisch = so breit wie der Rumpf an seiner breitesten Stelle im Ausschnitt.' });
+    { const rr = lastRes && !lastRes.empty && lastRes.klotz ? lastRes.klotz : null;
+      if (rr) hint(body, T('Klotz ') + rr.W.toFixed(1) + ' mm ' + T('breit') + (rr.auto ? ' (' + T('automatisch') + ')' : '') + ' · ' + T('Rumpf im Ausschnitt höchstens ') + rr.maxW.toFixed(1) + ' mm ' + T('breit')); }
+    nr(body, 'Drehwinkel (°)', 'waAngle', { step: 0.1, hint: 'Drehung um den hintersten Punkt: positiv = vorne hoch.' });
+    nr(body, 'Punkte der Kontur', 'waPts', { step: 10, min: 40, max: 1000, int: true });
+    const r = shapeSrc(); if (r) hint(body, T('Länge ') + r.chord.toFixed(1) + ' mm');
+  }
+  function faDefaults() {
+    S('waSrc', 'root'); S('waFlip', 'no'); S('waNose', 'left'); S('waApproach', 'top'); S('waPosMode', 'manual'); S('waKeep', 'block');
+    if (!C('waFaFus')) { const u = faGuessSet(); if (u) faLoad(u); }
+    const F = AusFA.prep(C('waFaFus'), C('waFaDown'));
+    if (F) { S('waPosX', Math.round(F.L * 0.4)); S('waPosY', Math.round(F.H * 0.7)); }
+  }
+  // Vom Projektbaum aus: neuen Ausschnitt „Flächenaufnahme" anlegen und den Reiter öffnen.
+  function addFA(src) {
+    addCut(false); S('waKind', 'fa'); faDefaults();
+    const dx = src === 'dxf', nc = src === 'nac', base = T(nc ? 'Gondel' : dx ? 'Kabinenhaube' : 'Tragflächenausschnitt');
+    if (nc) { S('waFaSrc', 'nac'); nacDefaults(); }
+    if (dx) {
+      S('waFaSrc', 'dxf'); S('waYRef', 'low'); faShapeGuess();
+      const F = AusFA.prep(C('waFaFus'), C('waFaDown')), r = shapeSrc();
+      if (F) { S('waPosX', Math.round(F.L * 0.25)); S('waPosY', Math.round(F.H * 0.75)); }
+    }
+    const L = cutList(); L[activeIdx()].name = base + (L.filter(c => (c.name || '').indexOf(base) === 0).length ? ' ' + L.length : '');
+    if (App.Projekt) { try { const id = L[activeIdx()].id, n = App.Projekt.tree().nodes.find(x => x.kind === 'cutout' && x.ref && x.ref.id === id); if (n) App.Projekt.move(n.id, nc ? 'g_nac' : dx ? 'g_cnp' : 'g_cut'); } catch (e) { /* Baum folgt beim nächsten Abgleich */ } }
+    state.cfg.gcodeSource = TAB;
+    if (App.switchView) App.switchView(TAB); else upd(true);
+    if (App.buildSidebar) App.buildSidebar();
+  }
+  function faJig() {
+    const r = lastRes && !lastRes.empty && lastRes.fa ? lastRes : build();
+    if (!r || r.empty || !r.fa) { if (App.toast) App.toast(T('Keine Halter — erst Rumpf und Profil festlegen.')); return; }
+    const L = cutList(), nm = L[activeIdx()].name || T('Ausschnitt');
+    const uid = AusFA.storeJig(r.fa.plan, { uid: C('waFaJig'), name: T('Halter') + ' ' + nm, group: C('waFaSrc') === 'dxf' ? 'g_cnp' : C('waFaSrc') === 'nac' ? 'g_nac' : 'g_fix', purpose: T('Querschnitt-Halter für') + ' „' + nm + '" · ' + T('Segmente') + ' ' + r.fa.segs.join(', ') + (r.fa.inv ? ' · ' + T('Rumpf kopfüber') : '') });
+    if (uid) { S('waFaJig', uid); if (App.toast) App.toast(T(C('waFaSrc') === 'dxf' ? 'Halter als DXF-Satz gespeichert (Projektbaum: Kabinenhaube).' : C('waFaSrc') === 'nac' ? 'Halter als DXF-Satz gespeichert (Projektbaum: Triebwerksgondeln).' : 'Halter als DXF-Satz gespeichert (Projektbaum: Vorrichtungen).')); }
+    upd(true);
+  }
+  function faSidebar(side, nr, sel, res) {
+    const g = grp(isNac() ? 'Gondel & Halter' : 'Rumpf & Halter', true, TAB, { key: 'wa_fa' });
+    const sets = AusFA.dxfSets(), fus = C('waFaFus');
+    const opts = [['', '— DXF-Satz wählen —']].concat(sets.map(e => [e.uid, e.name]));
+    selectRow(g.body, isNac() ? 'Gondel (DXF-Satz)' : 'Rumpf (DXF-Satz)', opts, () => (fus && fus.set) || '', v => { if (v) faLoad(v); upd(true); },
+      isNac() ? 'Der DXF-Satz mit den Gondelsegmenten (synchronisierte Querschnitte). Gespeichert wird eine Kopie aller Segmente — „Neu laden" holt den aktuellen Stand.' : 'Der DXF-Satz mit den Rumpfsegmenten (synchronisierte Querschnitte). Gespeichert wird eine Kopie aller Segmente — „Neu laden" holt den aktuellen Stand.');
+    if (!sets.length) hint(g.body, 'Noch kein DXF-Satz: in „DXF-Formen" die Rumpfquerschnitte laden und je Segment synchronisieren.');
+    if (isNac() && !nacGuessSet()) App.warn ? App.warn(g.body, T('Im Projekt ist kein DXF-Satz mit „Gondel" im Namen. Gondel hinzufügen: Projektübersicht → „Alte Projekte übernehmen…" (in dieses Projekt) oder im Reiter „DXF-Formen" „+ Neuer Satz" und die Gondelquerschnitte laden.')) : null;
+    if (fus) {
+      const F = AusFA.prep(fus, C('waFaDown'));
+      if (F) hint(g.body, T(isNac() ? 'Gondel: ' : 'Rumpf: ') + F.parts.length + ' ' + T('Segmente') + ' · ' + T('Länge ') + F.L.toFixed(1) + ' mm · ' + T('Höhe ') + F.H.toFixed(1) + ' mm');
+      const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0';
+      const b = document.createElement('button'); b.textContent = T('Neu laden'); b.title = T('Querschnitte erneut aus dem DXF-Satz holen');
+      b.onclick = () => { if (fus.set && faLoad(fus.set)) upd(true); }; bar.appendChild(b); g.body.appendChild(bar);
+    }
+    if (fus) {
+      const F = AusFA.prep(fus, C('waFaDown'));
+      if (F) {
+        const cur = faSel(F), auto = !cur, affK = res && res.fa ? res.fa.segs.map(n => n - 1) : [];
+        const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:4px 10px;flex-wrap:wrap;align-items:center;margin:4px 0';
+        const lb = document.createElement('span'); lb.textContent = T('Segmente für den Ausschnitt'); lb.style.width = '100%';
+        lb.title = T('Die Segmente, über die der Ausschnitt geht (zusammengeheftet). Halter kommen unter das erste und das letzte gewählte Segment. Nur sie werden angezeigt.'); row.appendChild(lb);
+        F.parts.forEach(p => {
+          const l = document.createElement('label'); l.style.cssText = 'display:inline-flex;gap:3px;align-items:center;cursor:pointer';
+          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = (cur || affK).indexOf(p.k) >= 0;
+          cb.onchange = () => {
+            const base = (cur || affK).filter(k => k !== p.k); if (cb.checked) base.push(p.k);
+            if (!base.length) { cb.checked = true; return; }
+            faSetSel(base); lastRes = null; view = null; upd(true);
+          };
+          l.appendChild(cb); l.appendChild(document.createTextNode(String(p.k + 1))); row.appendChild(l);
+        });
+        g.body.appendChild(row);
+        const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0;align-items:center';
+        const st = document.createElement('span'); st.style.cssText = 'font-size:11px;opacity:.8';
+        st.textContent = T(auto ? 'automatisch aus der Profillage — Häkchen setzen = selbst wählen' : 'selbst gewählt'); bar.appendChild(st);
+        if (!auto) { const b = document.createElement('button'); b.textContent = T('automatisch'); b.title = T('Segmente wieder aus der Profillage bestimmen');
+          b.onclick = () => { faSetSel(null); lastRes = null; view = null; upd(true); }; bar.appendChild(b); }
+        g.body.appendChild(bar);
+      }
+    }
+    sel(g.body, isNac() ? 'Gondelunterseite im DXF' : 'Rumpfunterseite im DXF', 'waFaDown', AusFA.DOWN_OPTS, 'Wie die Querschnitte im DXF-Satz liegen. AIFC-Seitenlage: Querschnitt 90° nach links gedreht, Unterseite rechts.', true);
+    sel(g.body, 'Bauart', 'waFaMode', [['auto', 'automatisch aus der Profillage'], ['high', 'Hoch-/Schulterdecker (Halter unten)'], ['low', 'Tiefdecker (Rumpf kopfüber, Halter oben)']],
+      'Automatisch: liegt das Profil unter der Rumpfmitte, ist es ein Tiefdecker — der Rumpf kommt kopfüber in die Maschine (um 180° gedreht, das Profil dreht mit, gespiegelt wird nichts).', true);
+    if (res && res.fa) {
+      const f = res.fa;
+      hint(g.body, T('Betroffene Segmente: ') + f.segs.join(', ') + ' · ' + T(f.inv ? 'Tiefdecker — Rumpf kopfüber' : 'Hochdecker — Rumpf aufrecht'));
+    }
+    numRow(g.body, 'Umfassung der Halter (%)', () => num('waFaUmf', 40), v => { S('waFaUmf', Math.max(1, Math.min(100, Math.round(v)))); upd(true); },
+      { norender: true, step: 1, min: 1, max: 100, int: true, hint: 'Wie hoch der Halter den Rumpf umfasst, in % der Höhe des ersten (vordersten) Segments. Beide Halter sind gleich hoch; der Wert für das letzte Segment steht dahinter.' });
+    if (res && res.fa && res.fa.holders.length > 1) hint(g.body, T('Umfassung erstes / letztes Segment: ') + Math.round(res.fa.umf) + ' % / ' + Math.round(res.fa.pct2) + ' %');
+    numRow(g.body, 'Sockel unter dem Rumpf (mm)', () => num('waFaSockel', 10), v => { S('waFaSockel', Math.max(AusFA.SOCKEL_MIN, v)); upd(true); },
+      { norender: true, step: 1, min: AusFA.SOCKEL_MIN, hint: 'Abstand zwischen Opferplatte und Rumpf, mindestens 10 mm.' });
+    nr(g.body, 'Spiel der Tasche (mm)', 'waFaSpiel', { step: 0.1, min: 0 });
+    nr(g.body, 'Wand neben der Tasche (mm)', 'waFaRand', { step: 1, min: 2 });
+    nr(g.body, 'Sicherheitsabstand (mm)', 'waFaSafe', { step: 1, min: 0, hint: 'Luftweg in Höhe Rumpf + Halter + diesem Abstand über der Opferplatte.' });
+    if (res && res.fa) hint(g.body, T('Halterhöhe ') + res.fa.hb.toFixed(1) + ' mm · ' + T('Sicherheitshöhe ') + res.fa.safeTop.toFixed(1) + ' mm');
+    const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0';
+    const b = document.createElement('button'); b.className = 'primary'; b.disabled = !(res && res.fa);
+    b.textContent = T(C('waFaJig') ? 'Halter aktualisieren' : 'Halter als DXF-Satz anlegen');
+    b.title = T('Legt die Querschnitt-Halter (erstes und letztes betroffenes Segment) als DXF-Satz unter „Vorrichtungen" an — Schnitt im Reiter „DXF-Formen", Draht entlang der Rumpfachse.');
+    b.onclick = faJig; bar.appendChild(b); g.body.appendChild(bar);
+    side.appendChild(g.g);
+  }
   function cutKind(i) { const L = cutList(); if (i === activeIdx()) return kindOf(); const k = L[i].cfg && L[i].cfg.waKind; return KIND_NAMES[k] ? k : 'wing'; }
   function segSidebar(side) {
     if (!window.AusSeg) return;
@@ -1687,6 +2431,7 @@
     const nm = cutName(), pre = nm ? nm + ' · ' : '';
     if (isCanopy()) return pre + T('Kabinenhaubenausschnitt');
     const r = lastRes && !lastRes.empty ? lastRes : build();
+    if (isFA()) return pre + T(C('waFaSrc') === 'nac' ? 'Tragfläche an der Gondel' : C('waFaSrc') === 'dxf' ? 'Kabinenhaube am Rumpf' : 'Ausschnitt am Rumpf') + (r && !r.empty ? ' · ' + r.name : '');
     if (isRectKind()) return pre + T('Rechteckausschnitt') + (r && !r.empty ? ' · ' + r.name : '');
     return pre + T('Tragflächenausschnitt') + (r && !r.empty ? ' · ' + r.name : '');
   }
@@ -1702,7 +2447,8 @@
   Object.assign(App, { ausschnittSidebar, buildAusschnittScene: () => buildScene() });
   window.Ausschnitt = {
     show, resize, refresh, build, draw, machineMoves, buildScene, previewMoves, reset, label, fileBase,
-    list: cutList, select: selectCut, add: addCut,
+    list: cutList, select: selectCut, add: addCut, addFA, kindOfCut: i => cutKind(i),
+    cutSrc: i => { const L = cutList(); if (i === activeIdx()) return C('waFaSrc'); return (L[i] && L[i].cfg && L[i].cfg.waFaSrc) || 'wing'; },
     results: () => ({ res: lastRes, all: lastAll || (seg3d && lastRes && !lastRes.empty ? seg3d.concat([{ i: activeIdx(), r: lastRes }]) : null), active: activeIdx(), segRaw: C('waSeg') }),
     _test: { offsetClosed, deloop, offsetOpen, khFillet, khCurve, khFoil, khFreeLine, khToFree, area, kerf, feed, C, S, snapshot }
   };

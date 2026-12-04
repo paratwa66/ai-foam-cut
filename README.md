@@ -1,51 +1,69 @@
 # AI Foam Cut – Paratwa Edition
 
-**DE:** Persönlicher Fork von *AI Foam Cut (AIFC)* – einer Software zur Konstruktion und zum CNC-Schneiden mit dem Heißdraht (Electron/JavaScript, GRBL/grblHAL). Das Original stammt von **Manuel** (siehe Upstream-Repository). Diese Edition ergänzt Funktionen für den praktischen Werkstattbetrieb.
+**Version 1.0** · Stand 04.12.2026 · Lizenz GPL-3.0
 
-**EN:** Personal fork of *AI Foam Cut (AIFC)* – software for designing and CNC-cutting foam parts with a hot wire (Electron/JavaScript, GRBL/grblHAL). The original was written by **Manuel** (see upstream repository). This edition adds features for day-to-day workshop use.
+Die Paratwa Edition ist ein persönlicher Fork von **[AI Foam Cut](https://github.com/aifoamcut/ai-foam-cut)** von Manuel Heinisch: Software zum Entwerfen von Schaumteilen für den Modellflug und zum Schneiden mit einem 4-Achsen-Heißdrahtschneider (Electron/JavaScript, GRBL/grblHAL).
 
-> Upstream / Original: [https://github.com/aifoamcut/ai-foam-cut](https://github.com/aifoamcut/ai-foam-cut)
+Grundlage, Aufbau und der größte Teil der Funktionen stammen aus Manuels Programm. Die Paratwa Edition ergänzt es um Funktionen, die beim Bau von Schaummodellen Zeit sparen. Sie enthält bewusst nur die Teile, die für das Heißdrahtschneiden von Styropor und Styrodur gebraucht werden.
 
-## Neu in der Paratwa Edition / What's new
+## Download
 
-| DE | EN |
-|---|---|
-| **Nasentasche** (Nasenleiste): Höhe, Höhenlage, Tiefe frei, Drehung in 0,1°-Schritten, Teilrippen, DXF-Export; Tasche im G-Code folgt der Konstruktion auch bei Abbrand-Bezugsseite oben/unten | **Nose pocket**: free height, vertical offset, depth, rotation in 0.1° steps, partial ribs, DXF export; the pocket in the G-code now matches the design also with kerf datum top/bottom |
-| **Komplexe Form ausrichten** (DXF-Formen) | **Align complex shape** (DXF shapes) |
-| **Kalibrier-Assistent** für den Abbrand in der Werkstoffdatenbank | **Kerf calibration assistant** in the material database |
-| **Blockzuschnitt komplett** (Quader aus dem Rohblock, mit Abbrandkompensation) | **Full block trim** (cuboid from the raw block, with kerf compensation) |
-| **Abplanen** der Styrodur-Unterlage inkl. automatischem neuen Nullpunkt | **Surfacing** of the foam bed incl. automatic new work zero |
-| **Tempo-Wahl** der Simulation im Schneiden-Monitor (u. a. 25×, 50×, 200×) | **Simulation speed selector** in the cutting monitor (e.g. 25×, 50×, 200×) |
+Die fertige Windows-Version liegt unter **[Releases](../../releases)**: Datei `AI Foam Cut v1.0 Paratwa Edition.exe` herunterladen und starten. Eine Installation ist nicht nötig.
 
-Details: [CHANGELOG.md](CHANGELOG.md) · [docs/HANDBUCH_DE.md](docs/HANDBUCH_DE.md) · [docs/MANUAL_EN.md](docs/MANUAL_EN.md) · [CHANGED_FILES.md](CHANGED_FILES.md)
+Die exe ist nicht signiert. Windows zeigt deshalb beim ersten Start eventuell „Der Computer wurde durch Windows geschützt“. Dann auf **Weitere Informationen → Trotzdem ausführen** klicken.
 
-## Start / Run
+## Neu in Version 1.0
 
-```
-python launcher.py          # Test / test
-BUILD_TOOL_ELECTRON.bat     # Windows-Build / Windows build
-```
+- **Projektstruktur:** Ein Projekt ist jetzt ein ganzes Flugmodell. Rumpf, Tragflächen, Leitwerke, Gondeln, Kabinenhaube, Ausschnitte und Vorrichtungen hängen in einem Projektbaum. Neues Dateiformat v6, alte Projekte werden beim Laden umgewandelt.
+- **Alte Projekte übernehmen:** Mehrere alte Projektdateien eines Modells lassen sich zu einem Projekt zusammenführen.
+- **GMFC-Dateien übernehmen:** Alte `.cnc`-Dateien aus GMFC kommen mit Vorschau direkt in den Projektbaum.
+- **Ausschnitte mit automatisch erzeugten Haltern:**
+  - Tragflächenausschnitt am Rumpf
+  - Kabinenhaube am Rumpf (Kontur aus DXF)
+  - Tragfläche an der Gondel (4-Achs-Schnitt)
 
-## Lizenz / License
+  Die Halter, auf denen die fertigen Segmente in der Maschine liegen, entstehen als fertig synchronisierte DXF-Sätze.
+- **Kerndesign:** Die Vierkant-Tasche an der Nasenleiste ist in Höhe, Höhenlage und Drehung fein einstellbar. Dazu kommt ein DXF-Export von Rippen und frei setzbaren Teilrippen, z. B. für den Einbau von Steckungen.
+- **Schneiden:** „Blockzuschnitt komplett“ schneidet einen Quader ringsum mit Abbrandausgleich. „Abplanen“ plant die Styrodur-Unterlage ab und setzt einen neuen Nullpunkt.
 
-GPL-3.0 – wie das Original. Dieses Projekt ist ein abgeleitetes Werk; alle Änderungen stehen ebenfalls unter GPL-3.0. Copyright des Originals bleibt bei den ursprünglichen Autoren.
-GPL-3.0 – same as the original. This is a derivative work; all modifications are also GPL-3.0. Original copyright remains with the original authors.
+Frühere Ergänzungen der Paratwa Edition: Komplexe Form ausrichten (DXF-Formen), Kalibrier-Assistent in der Werkstoffdatenbank, Simulations-Tempo im Schneidmonitor, Steuerungs-Einstellungen sichern.
 
-## Haftung / Disclaimer
+## Dokumentation
 
-DE: Heißdraht-Maschinen und G-Code sind sicherheitsrelevant. Neue Funktionen (insbesondere Abplanen mit Nullpunkt-Setzen über `G10 L20`) vor dem Einsatz immer erst im Trockenlauf/Simulation prüfen. Nutzung auf eigene Verantwortung.
-EN: Hot-wire machines and G-code are safety-relevant. Always check new features (especially surfacing with work-zero setting via `G10 L20`) in simulation/dry run first. Use at your own risk.
+| Datei | Inhalt |
+| --- | --- |
+| [HANDBUCH_PARATWA.md](HANDBUCH_PARATWA.md) · [PDF](HANDBUCH_PARATWA.pdf) | Handbuch zur Version 1.0: Projektstruktur, Übernahme alter Projekte und GMFC-Dateien, Ausschnitte mit Haltern, Kerndesign, Blockzuschnitt und Abplanen |
+| [HANDBUCH_DE.md](HANDBUCH_DE.md) | Frühere Ergänzungen der Paratwa Edition |
+| [MANUAL_EN.md](MANUAL_EN.md) | Englische Kurzfassung der früheren Ergänzungen |
+| [BENUTZERHANDBUCH.md](BENUTZERHANDBUCH.md) | Manuels Original-Handbuch für alle Grundfunktionen |
+| [CHANGELOG.md](CHANGELOG.md) | Alle Änderungen, die neuesten oben |
 
-## Weiterführend
-- Selbst bauen und exe als Release veröffentlichen: `docs/BUILD_DE.md`
+## Sicherheit
 
-## See also
-- Building it yourself and publishing the exe as a release: `docs/BUILD_EN.md`
+Das Programm steuert eine Maschine mit einem glühenden Draht. Der Betrieb erfolgt auf eigene Verantwortung, eine erreichbare Not-Aus-Einrichtung ist Pflicht, und die Maschine darf nie unbeaufsichtigt laufen. Neue Programme bitte zuerst in der Simulation oder als Trockenlauf prüfen. Das gilt besonders für das Abplanen, das mit `G10 L20` einen neuen Nullpunkt setzt. Es gibt keine Gewährleistung und keine Haftung, siehe `LICENSE`.
 
-## Teststatus / Test status
-DE: Getestet an einer realen Heißdraht-Maschine am 21.11.2026 (siehe CHANGELOG). Trotzdem: neue Programme immer erst im Trockenlauf prüfen.
-EN: Tested on a real hot-wire machine on 21 Nov 2026 (see CHANGELOG). Still, always dry-run new programs first.
+## Aus dem Quellcode starten und selbst bauen
 
-## Umfang / Scope
-DE: Diese Edition enthält nur die für das Heißdraht-Styroporschneiden relevanten Funktionen, nicht den vollen Umfang des Originals (siehe CHANGELOG).
-EN: This edition contains only the functions relevant to hot-wire foam cutting, not the full feature set of the original (see CHANGELOG).
+- Im Browser: `python launcher.py` (Python 3.11 oder neuer)
+- Im eigenen Fenster: `npm install`, dann `npm start`
+- Eigene exe bauen: `BUILD_TOOL_ELECTRON.bat` (siehe `BUILD_DE.md`)
+
+Manuels Flugsimulator ist im Quellcode enthalten, wird für die Paratwa Edition aber beim Bauen abgewählt. Wer ihn möchte, kann ihn im Build-Tool wieder anhaken.
+
+## Herkunft und Lizenz
+
+AI Foam Cut wurde von Manuel Heinisch entwickelt und unter der GPL-3.0 veröffentlicht: <https://github.com/aifoamcut/ai-foam-cut>. Die Paratwa Edition basiert auf seinem Stand 2.14 und steht ebenfalls unter der GPL-3.0. Alle Änderungen sind im `CHANGELOG.md` mit Datum aufgeführt.
+
+---
+
+## English summary
+
+AI Foam Cut – Paratwa Edition 1.0 is a personal fork of Manuel Heinisch's [AI Foam Cut](https://github.com/aifoamcut/ai-foam-cut), software for designing foam model-aircraft parts and cutting them on a 4-axis hot-wire CNC. Version 1.0 adds:
+
+- a project tree in which one project holds a whole aircraft (file format v6)
+- import of old AIFC projects and GMFC `.cnc` files
+- cut-outs in fuselage, canopy and nacelles with automatically generated holding fixtures
+- an adjustable square leading-edge pocket and a DXF export of ribs and partial ribs
+- full block trimming and foam-bed surfacing
+
+The Windows build is available under Releases. The documentation is in German. License: GPL-3.0.

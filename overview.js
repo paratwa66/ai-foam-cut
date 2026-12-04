@@ -361,6 +361,7 @@
     const sums = { total: 0, known: true };
     secMatFree(host);
     secProject(host);
+    if (App.projektOverviewSection) { try { App.projektOverviewSection(host, section, renderOverview); } catch (e) { console.error(e); } }   // Projektbaum (projekt.js)
     host.appendChild(el('div', 'ov-group', T('Tragflächen und Werkstoffzuweisung') + ' (' + L.length + ')'));
     L.forEach((w, i) => secWing(host, w, i, sums));
     {

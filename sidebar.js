@@ -1697,6 +1697,7 @@
 
     // Tragflächen-Auswahl (wings.js) — die Verwaltung liegt im Reiter „Projektübersicht" (overview.js).
     if (App.wingSidebar) App.wingSidebar(side);
+    if (App.partSetSidebar) App.partSetSidebar(side);   // DXF-/3D-Sätze (projekt.js)
 
     // --- Reiter „Tragflächendesigner" (wing) --------------------------
     // Import externer Tragflächen liegt jetzt im Kopfzeilen-Menü „Tragfläche

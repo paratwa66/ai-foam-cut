@@ -27,6 +27,8 @@
     'leStyle', 'leAngle', 'leGap', 'eightW', 'eightH', 'eightCross', 'teStyle',
     'extOverBlockLE', 'extOverBlockClearLE', 'extOverBlockTE', 'extOverBlockClearTE', 'kerfDatum', 'shellCut', 'shellTop', 'shellBot', 'shellPreF', 'shellPreR',
     'coreStegeOn', 'noseBarOn', 'noseBarA', 'noseBarATip', 'noseBarDepth', 'noseBarDepthTip', 'noseBarRot', 'noseBarGap', 'noseBarShape',
+    // Paratwa Edition: Nasenabschnitt-Höhe/-Höhenlage und Teilrippen gehören ebenfalls zur Tragfläche
+    'noseBarH', 'noseBarHTip', 'noseBarDy', 'noseBarDyTip', 'partRibs',
     'flipY', 'stackCount', 'stackGap', 'stackOffset', 'stackBaseOn', 'stackBase', 'stackMirror',
     'sparCut', 'sparKerfMode', 'sparKerfBasis', 'sparCutMode', 'sparOnly',
     'sweepRot', 'sweepRotMode', 'sweepRotRef', 'sweepRotAngle',
@@ -84,6 +86,8 @@
     // Sitzungsweite Kennung je Tragfläche (bleibt beim Umsortieren/Löschen anderer gleich) —
     // z. B. für die Tragflächen-Auswahl im CAD-Import.
     state.wings.forEach(w => { if (!w.id) w.id = 'w' + (++wingSeq); });
+    // Feste Kennung je Tragfläche (wird mit dem Projekt gespeichert, Projektbaum projekt.js).
+    state.wings.forEach(w => { if (!w.uid) w.uid = 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); });
     return state.wings;
   }
   function wingId(i) { const w = wingList()[i]; return w ? w.id : null; }
@@ -258,7 +262,7 @@
   function serializeWings(encode) {
     const L = wingList();
     captureWing(L[state.activeWing]);
-    return L.map((w, i) => Object.assign({ name: wingName(i) },
+    return L.map((w, i) => Object.assign({ name: wingName(i), uid: w.uid },
       encode(w.root, w.segments, w.spars || []),
       { cfg: JSON.parse(JSON.stringify(w.cfg || {})) }));
   }
@@ -266,7 +270,7 @@
   function restoreWings(recs, active) {
     if (!Array.isArray(recs) || !recs.length) { resetWings(); captureWing(state.wings[0]); return; }
     state.wings = recs.map((r, i) => ({
-      name: (r.name && String(r.name).trim()) || defaultName(i + 1),
+      name: (r.name && String(r.name).trim()) || defaultName(i + 1), uid: r.uid || undefined,
       root: r.root, segments: r.segments, spars: r.spars || [], cfg: r.cfg || {},
       pathEdit: {}, negEdit: {}, negBurnEdit: {}, profBase: {}, activeSeg: 0, activeSpar: null
     }));

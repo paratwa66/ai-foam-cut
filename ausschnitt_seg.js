@@ -223,17 +223,37 @@
       triangulate(sg.B).forEach(t => tris.push({ p: [pb[t[0]], pb[t[1]], pb[t[2]]], c: cS }));
       lines.push({ p: pa.concat([pa[0]]), c: 'rgba(160,200,255,0.9)', w: 1 }); lines.push({ p: pb.concat([pb[0]]), c: 'rgba(160,200,255,0.9)', w: 1 });
     });
+    // Querschnitt-Halter (Flächenaufnahme): Regelfläche A → B entlang der Achse, Stirnflächen.
+    if (sv && Array.isArray(sv.jigs)) sv.jigs.forEach(J => {
+      const pa = J.A.map(q => [J.x0, q[0], q[1]]), pb = J.B.map(q => [J.x1, q[0], q[1]]), n = pa.length, cJ = [190, 120, 255, 0.5];
+      for (let i = 0; i < n; i++) { const j = (i + 1) % n; tris.push({ p: [pa[i], pa[j], pb[j]], c: cJ }); tris.push({ p: [pa[i], pb[j], pb[i]], c: cJ }); }
+      const cap = (L, P) => triangulate(L.map(q => [q[1], q[0]])).forEach(t => tris.push({ p: [P[t[0]], P[t[1]], P[t[2]]], c: cJ }));
+      cap(J.A, pa); cap(J.B, pb);
+      lines.push({ p: pa.concat([pa[0]]), c: 'rgba(210,160,255,0.95)', w: 1 }); lines.push({ p: pb.concat([pb[0]]), c: 'rgba(210,160,255,0.95)', w: 1 });
+    });
+    // Klotz (Kontur aus DXF, extrudiert): gelb-grün, halbdurchsichtig.
+    if (sv && sv.klotz && sv.klotz.P && sv.klotz.P.length > 2) {
+      const K = sv.klotz, P = K.P, n = P.length, cK = [230, 220, 90, 0.35];
+      for (let i = 0; i < n; i++) { const j = (i + 1) % n, a = P[i], b = P[j];
+        tris.push({ p: [[a[0], a[1], K.z0], [b[0], b[1], K.z0], [b[0], b[1], K.z1]], c: cK }); tris.push({ p: [[a[0], a[1], K.z0], [b[0], b[1], K.z1], [a[0], a[1], K.z1]], c: cK }); }
+      triangulate(P).forEach(t => { tris.push({ p: t.map(i => [P[i][0], P[i][1], K.z0]), c: cK }); tris.push({ p: t.map(i => [P[i][0], P[i][1], K.z1]), c: cK }); });
+      lines.push({ p: P.concat([P[0]]).map(q => [q[0], q[1], K.z0]), c: 'rgba(240,230,110,1)', w: 1.2 }); lines.push({ p: P.concat([P[0]]).map(q => [q[0], q[1], K.z1]), c: 'rgba(240,230,110,1)', w: 1.2 });
+    }
     // Ausschnitte als Prismen durch die Blockdicke (aktiver kräftig, die übrigen blasser).
     const all = d.all && d.all.length ? d.all.map(o => ({ r: o.r, act: o.i === d.active })) : [{ r: res, act: true }];
     all.forEach(o => {
       const r = o.r; if (!r || r.empty || !r.contour || r.contour.length < 3) return;
-      const b0 = r.block || blk, P = r.contour.map(p => [p[0] - b0.x0, p[1] - b0.y0]), n = P.length, cc = o.act ? [255, 90, 60, 0.6] : [255, 150, 120, 0.35];
+      // Zwei verschiedene Stirnflächen (Gondel: Tragflächenquerschnitt an Wurzel- und Außenseite), sonst dieselbe.
+      const b0 = r.block || blk, loc = C => C.map(p => [p[0] - b0.x0, p[1] - b0.y0]);
+      const P = loc(r.contourA && r.contourB ? r.contourA : r.contour), Q = r.contourA && r.contourB && r.contourB.length === r.contourA.length ? loc(r.contourB) : P;
+      const n = P.length, cc = o.act ? [255, 90, 60, 0.6] : [255, 150, 120, 0.35];
       for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n, a = P[i], b = P[j];
-        tris.push({ p: [[a[0], a[1], 0], [b[0], b[1], 0], [b[0], b[1], D]], c: cc }); tris.push({ p: [[a[0], a[1], 0], [b[0], b[1], D], [a[0], a[1], D]], c: cc });
+        const j = (i + 1) % n, a = P[i], b = P[j], a2 = Q[i], b2 = Q[j];
+        tris.push({ p: [[a[0], a[1], 0], [b[0], b[1], 0], [b2[0], b2[1], D]], c: cc }); tris.push({ p: [[a[0], a[1], 0], [b2[0], b2[1], D], [a2[0], a2[1], D]], c: cc });
       }
-      triangulate(P).forEach(t => { tris.push({ p: t.map(i => [P[i][0], P[i][1], 0]), c: cc }); tris.push({ p: t.map(i => [P[i][0], P[i][1], D]), c: cc }); });
-      lines.push({ p: P.concat([P[0]]).map(q => [q[0], q[1], D]), c: o.act ? 'rgba(255,120,90,1)' : 'rgba(255,160,130,0.6)', w: 1.2 });
+      triangulate(P).forEach(t => tris.push({ p: t.map(i => [P[i][0], P[i][1], 0]), c: cc }));
+      triangulate(Q).forEach(t => tris.push({ p: t.map(i => [Q[i][0], Q[i][1], D]), c: cc }));
+      lines.push({ p: Q.concat([Q[0]]).map(q => [q[0], q[1], D]), c: o.act ? 'rgba(255,120,90,1)' : 'rgba(255,160,130,0.6)', w: 1.2 });
       lines.push({ p: P.concat([P[0]]).map(q => [q[0], q[1], 0]), c: o.act ? 'rgba(255,120,90,1)' : 'rgba(255,160,130,0.6)', w: 1.2 });
     });
     return { W, H, D, tris, lines };
@@ -281,7 +301,7 @@
     });
     if (R.pivot && window.ViewCube) { const q = proj(R.pivot, F); ViewCube.drawPivot(ctx, q.x, q.y); }
     ctx.fillStyle = '#8b98a8'; ctx.font = '10px Segoe UI, sans-serif';
-    ctx.fillText(T('3D-Vorschau · blau = Segment · rot = Ausschnitt (aktiv kräftig) · gelb = Block · Ziehen = drehen · rechte Taste = schieben · Rad = Zoom · Doppelklick = Standardansicht'), 8, r.height - 52);
+    ctx.fillText(T('3D-Vorschau · blau = Segment · rot = Ausschnitt (aktiv kräftig) · lila = Halter · hellgelb = Klotz · gelb = Block · Ziehen = drehen · rechte Taste = schieben · Rad = Zoom · Doppelklick = Standardansicht'), 8, r.height - 52);
   }
   function bind() {
     if (bound || !cv) return; bound = true;

@@ -1779,6 +1779,7 @@
     setProjectName('');
     // Neu zeichnen.
     if (typeof dxfResolve === 'function') { try { dxfResolve(); } catch (e) {} }
+    if (App.Projekt && App.Projekt.reset) { try { App.Projekt.reset(); } catch (e) { console.error(e); } }   // Projektbaum neu
     App.buildSidebar(); App.render();
     if (typeof App.refreshNoteMarks === 'function') App.refreshNoteMarks();
     if (typeof renderDxf === 'function' && state.activeTab === 'dxf') renderDxf();
@@ -1794,25 +1795,61 @@
   function setProjFileHandle(h) { projFileHandle = (h && h.createWritable) ? h : null; projNativePath = null; }
   // Rumpf: Rückgängig reicht nach dem Speichern nur bis zu diesem Stand
   const projSaved = () => { if (window.RumpfPro && RumpfPro.histMarkSaved) { try { RumpfPro.histMarkSaved(); } catch (e) {} } };
-  // Projektdaten als Objekt (Dateiformat v5) — auch für Projektbibliothek/Bauanleitung.
-  function projectData() {
-    const enc = p => ({ name: p.name, pts: p.map(q => [+q.x.toFixed(6), +q.y.toFixed(6)]) });
-    // DXF-Formen serialisieren: nur JSON-taugliche Werte (Image-Objekte/Drag-
-    // Zustände auslassen; das Hintergrundbild bleibt als dataURL in bg.url erhalten).
-    const dxfClean = JSON.parse(JSON.stringify(state.dxf, (k, v) => {
+  // DXF-Formen serialisieren: nur JSON-taugliche Werte (Image-Objekte/Drag-
+  // Zustände auslassen; das Hintergrundbild bleibt als dataURL in bg.url erhalten).
+  // Auch für die DXF-Sätze des Projektbaums (projekt.js).
+  function encodeDxf(src) {
+    src = src || state.dxf;
+    const dxfClean = JSON.parse(JSON.stringify(src, (k, v) => {
       if (k === 'img' || (k && k[0] === '_')) return undefined;
       return v;
     }));
     // Schleifen explizit mit closed/name serialisieren — diese Array-Eigenschaften
     // gehen bei JSON.stringify sonst verloren (Polygone kämen offen zurück).
-    if (state.dxf.layers) {
+    if (src.layers) {
       const L = {};
-      for (const name in state.dxf.layers)
-        L[name] = state.dxf.layers[name].map(loop => ({
+      for (const name in src.layers)
+        L[name] = src.layers[name].map(loop => ({
           closed: !!loop.closed, name: loop.name || undefined,
           pts: loop.map(p => [+p.x.toFixed(6), +p.y.toFixed(6)]) }));
       dxfClean.layers = L;
     }
+    return dxfClean;
+  }
+  // Gespeicherte DXF-Formen (Dateiformat) in state.dxf einsetzen. cfgOld = cfg der Datei (Altstände: kerfMode).
+  function applyDxfData(dd, cfgOld) {
+    if (!dd || typeof dd !== 'object') return;
+    // Schleifen wieder als Arrays mit closed/name aufbauen (neues Format
+    // {closed,name,pts}; altes Format = reines Punkt-Array -> als geschlossen
+    // annehmen, da DXF-Konturen im Regelfall geschlossen sind).
+    if (dd.layers && typeof dd.layers === 'object') {
+      const L = {};
+      for (const name in dd.layers) {
+        const loops = dd.layers[name] || [];
+        L[name] = loops.map(loop => {
+          if (Array.isArray(loop)) {
+            const a = loop.map(p => Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y });
+            a.closed = true; return a;
+          }
+          const a = (loop.pts || []).map(p => Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y });
+          a.closed = !!loop.closed; if (loop.name) a.name = loop.name; return a;
+        });
+      }
+      dd.layers = L;
+    }
+    Object.assign(state.dxf, dd);
+    // Abbrand-Berechnung je Ebene (2026-09-18): Altprojekte hatten EINE gemeinsame
+    // Methode (cfg.kerfMode) — DXF-Formen übernehmen sie einmalig.
+    if (dd.kerfMode == null) state.dxf.kerfMode = (cfgOld && cfgOld.kerfMode) || 'ratio';
+    if (App.dxfResolve) App.dxfResolve();   // inner/outer aus den wiederhergestellten Layern neu ableiten (nur mit Reiter „DXF-Formen“)
+    const bg = state.dxf.bg;
+    if (bg) { bg._drag = null; bg.img = null;
+      if (bg.url) { const im = new Image(); im.onload = () => { bg.img = im; bg.iw = im.naturalWidth || im.width; bg.ih = im.naturalHeight || im.height; if (typeof renderDxf === 'function' && state.activeTab === 'dxf') renderDxf(); }; im.src = bg.url; } }
+  }
+  // Projektdaten als Objekt (Dateiformat v5) — auch für Projektbibliothek/Bauanleitung.
+  function projectData() {
+    const enc = p => ({ name: p.name, pts: p.map(q => [+q.x.toFixed(6), +q.y.toFixed(6)]) });
+    const dxfClean = encodeDxf(state.dxf);
     // Maschinendaten (MACHINE_KEYS) und Werkstoff-Datenbank gehören zu den
     // Einstellungen und dürfen NICHT im Projekt landen — sonst würden sie beim
     // Laden eines Projekts überschrieben. Aus dem Projekt kommt nur die aktuell
@@ -1847,6 +1884,8 @@
       model3d: (window.Model3D && Model3D.serialize) ? Model3D.serialize() : null,
       meshedit: (window.MeshEdit && MeshEdit.serialize) ? MeshEdit.serialize() : null
     });
+    // Projektbaum (projekt.js): Format v6 = v5 + tree. Ältere Programmstände lesen v6 weiterhin.
+    if (App.Projekt && App.Projekt.decorate) { try { App.Projekt.decorate(data); } catch (e) { console.error(e); } }
     return data;
   }
   async function saveProject(opts) {
@@ -1971,9 +2010,13 @@
     if (App.restoreWings) {
       if (Array.isArray(d.wings) && d.wings.length) {
         const recs = d.wings.map(w => {
-          try { return Object.assign(decWing(w), { name: w.name, cfg: (w.cfg && typeof w.cfg === 'object') ? w.cfg : {} }); }
+          try { return Object.assign(decWing(w), { name: w.name, uid: w.uid, cfg: (w.cfg && typeof w.cfg === 'object') ? w.cfg : {} }); }
           catch (e) { return null; }
         }).filter(Boolean);
+        // Altstände: Einstellungen, die erst später je Tragfläche gespeichert werden (z. B. Nasenabschnitt-
+        // Höhenlage, Teilrippen), stehen nur in d.cfg — sie gehören zur damals aktiven Tragfläche.
+        const ra = recs[Math.max(0, Math.min(recs.length - 1, +d.activeWing || 0))];
+        if (ra && d.cfg && App.isWingCfgKey) for (const k in d.cfg) if (App.isWingCfgKey(k) && ra.cfg[k] === undefined) ra.cfg[k] = d.cfg[k];
         if (recs.length) App.restoreWings(recs, d.activeWing);
         else App.restoreWings(null);
       } else App.restoreWings(null);
@@ -1981,34 +2024,7 @@
     // Projekt-Notizen übernehmen (ersetzen den bisherigen Projekt-Satz).
     App.noteBuckets().project = (d.notes && typeof d.notes === 'object') ? Object.assign({}, d.notes) : {};
     // DXF-/SVG-Formen wiederherstellen (Hintergrundbild aus dataURL neu aufbauen).
-    if (d.dxf && typeof d.dxf === 'object') {
-      // Schleifen wieder als Arrays mit closed/name aufbauen (neues Format
-      // {closed,name,pts}; altes Format = reines Punkt-Array -> als geschlossen
-      // annehmen, da DXF-Konturen im Regelfall geschlossen sind).
-      if (d.dxf.layers && typeof d.dxf.layers === 'object') {
-        const L = {};
-        for (const name in d.dxf.layers) {
-          const loops = d.dxf.layers[name] || [];
-          L[name] = loops.map(loop => {
-            if (Array.isArray(loop)) {
-              const a = loop.map(p => Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y });
-              a.closed = true; return a;
-            }
-            const a = (loop.pts || []).map(p => Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y });
-            a.closed = !!loop.closed; if (loop.name) a.name = loop.name; return a;
-          });
-        }
-        d.dxf.layers = L;
-      }
-      Object.assign(state.dxf, d.dxf);
-      // Abbrand-Berechnung je Ebene (2026-09-18): Altprojekte hatten EINE gemeinsame
-      // Methode (cfg.kerfMode) — DXF-Formen übernehmen sie einmalig.
-      if (d.dxf.kerfMode == null) state.dxf.kerfMode = (d.cfg && d.cfg.kerfMode) || 'ratio';
-      if (App.dxfResolve) App.dxfResolve();   // inner/outer aus den wiederhergestellten Layern neu ableiten (nur mit Reiter „DXF-Formen“)
-      const bg = state.dxf.bg;
-      if (bg) { bg._drag = null; bg.img = null;
-        if (bg.url) { const im = new Image(); im.onload = () => { bg.img = im; bg.iw = im.naturalWidth || im.width; bg.ih = im.naturalHeight || im.height; if (typeof renderDxf === 'function' && state.activeTab === 'dxf') renderDxf(); }; im.src = bg.url; } }
-    }
+    if (d.dxf && typeof d.dxf === 'object') applyDxfData(d.dxf, d.cfg);
     // CAD-Hintergrundbilder: Bilder aus den dataURLs neu aufbauen.
     if (state.cad) {
       state.cad.bgs = (Array.isArray(d.cadBgs) ? d.cadBgs : []).map(o => Object.assign({}, o, { img: null }));
@@ -2023,6 +2039,8 @@
     }
     if (d.model3d && window.Model3D && Model3D.deserialize) { try { Model3D.deserialize(d.model3d); } catch (e) {} }
     if (window.MeshEdit && MeshEdit.deserialize) { try { MeshEdit.deserialize(d.meshedit || null); } catch (e) {} }
+    // Projektbaum: aus der Datei (v6) übernehmen oder aus dem Inhalt aufbauen (v5 und älter).
+    if (App.Projekt && App.Projekt.afterLoad) { try { App.Projekt.afterLoad(d); } catch (e) { console.error(e); } }
     state.activeSeg = 0;
     App.buildSidebar(); App.render();
     // Nach dem Laden JEDEN Reiter sofort auf die neuen Daten bringen: App.render()
@@ -2073,7 +2091,7 @@
       let h = null; try { h = await fsGet('recent_' + entry.id); } catch (e) {}
       if (h) {
         if (!(await fsPerm(h, 'read'))) { toast(T('Kein Zugriff auf die Datei — bitte neu laden.')); return; }
-        try { const f = await h.getFile(); loadProject(await f.text()); setProjFileHandle(h); recordRecent(h); toast(T('Geladen: ') + entry.name); return; }
+        try { const f = await h.getFile(); openProjectText(await f.text(), entry.name, h, () => toast(T('Geladen: ') + entry.name)); return; }
         catch (e) { toast(T('Datei nicht mehr verfügbar — bitte neu laden.')); return; }
       }
     }
@@ -2087,8 +2105,15 @@
   // alle Speicheraktionen (Projekt, Einstellungen) in einem Dropdown „Speichern".
 
   // Gemeinsame Aktionen (auch von openRecent bzw. Strg+S genutzt).
+  // Projektdatei öffnen. Ältere Projekte (Format < 6) laufen auf Wunsch über den Assistenten
+  // „Alte Projekte übernehmen" (projekt_import.js), der ihre Teile im Projektbaum einsortiert.
+  function openProjectText(t, name, handle, after) {
+    const plain = () => { loadProject(t); setProjFileHandle(handle); recordRecent(handle || null, name); if (after) after(); };
+    if (App.ProjektImport && App.ProjektImport.wantsDialog(t)) { App.ProjektImport.open([{ name: name || T('Projekt'), text: t }], { onPlain: () => { try { plain(); } catch (err) { alert(err.message); } } }); return; }
+    plain();
+  }
   function loadProjectDialog() {
-    loadVia({ 'application/json': ['.json'] }, (t, name, handle) => { try { loadProject(t); setProjFileHandle(handle); recordRecent(handle || null, name); } catch (err) { alert(err.message); } }, 'fileProj', 'ldProject');
+    loadVia({ 'application/json': ['.json'] }, (t, name, handle) => { try { openProjectText(t, name, handle); } catch (err) { alert(err.message); } }, 'fileProj', 'ldProject');
   }
   function loadSettingsDialog() {
     loadVia({ 'application/json': ['.json'] }, t => { try { applySettings(JSON.parse(t)); App.buildSidebar(); App.render(); } catch (err) { alert(T('Einstellungen fehlerhaft: ') + err.message); } }, 'fileSettings', 'ldSettings');
@@ -2143,6 +2168,8 @@
     mkMenuHead(loadMenuEl, 'Projekt');
     mkMenuItem(loadMenuEl, 'Neues Projekt', 'Aktuelles Projekt verwerfen und mit den Programm-Vorgaben neu beginnen. Maschinen-Einstellungen und Werkstoff-Datenbank bleiben erhalten.', () => newProject());
     mkMenuItem(loadMenuEl, 'Projekt laden…', 'Projekt (.json) aus Datei laden.', loadProjectDialog);
+    if (App.ProjektImport) mkMenuItem(loadMenuEl, 'Alte Projekte übernehmen…', 'Teile aus einer oder mehreren älteren Projektdateien (z. B. Rumpf, Tragfläche, Leitwerke, Ausschnitte in getrennten Dateien) auswählen, im Projektbaum einsortieren und zu einem Projekt zusammenführen. Die alten Dateien bleiben unverändert.', () => App.ProjektImport.pickFiles());
+    if (App.ProjektImport && App.gmfcParseStream) mkMenuItem(loadMenuEl, 'GMFC-Dateien übernehmen…', 'Eine oder mehrere GMFC-Projektdateien (.cnc) mit Vorschau ansehen und einsortieren: als Tragfläche, Höhen- oder Seitenleitwerk in den Tragflächendesigner oder als DXF-Satz (Rumpf, Kabinenhaube, Vorrichtung, Ausschnitt …) in den Projektbaum. Die GMFC-Dateien bleiben unverändert.', () => App.ProjektImport.pickFiles({ gmfc: true }));
     // Tragfläche importieren
     mkMenuHead(loadMenuEl, 'Tragfläche importieren', true);
     mkMenuItem(loadMenuEl, 'FLZ_Vortex (.flz) importieren…',
@@ -2295,7 +2322,7 @@
   Object.assign(App, { loadSettingsFromExeFolder, loadSettingsLocal, loadVia, loadXflr, mkMenuHead, mkMenuItem, newProject, openMenuAt });
   Object.assign(App, { openPc2Dialog, openRecent, openSettings, pc2DoImport, pc2Regen, pc2SortedStations, pickDir, pickTextFile });
   Object.assign(App, { processDat, processPc2, profFileBase, projFileBase, recordRecent, renderPc2 });
-  Object.assign(App, { projectData, repaintAll, resetColors, saveProject, saveRecentMeta, saveSettings, saveSettingsFile, saveSettingsOnExit, saveToDir });
+  Object.assign(App, { MACHINE_KEYS, openProjectText, encodeDxf, applyDxfData, projectData, repaintAll, resetColors, saveProject, saveRecentMeta, saveSettings, saveSettingsFile, saveSettingsOnExit, saveToDir });
   Object.assign(App, { setProjectName, toggleLoadMenu, toggleSaveMenu, checklistGet, checklistSet, buildSettingsChecklist });
   Object.defineProperty(App, 'fileLoadDone', { get: () => fileLoadDone, set: v => { fileLoadDone = v; }, enumerable: true, configurable: true });
   Object.defineProperty(App, 'loadMenuEl', { get: () => loadMenuEl, set: v => { loadMenuEl = v; }, enumerable: true, configurable: true });
