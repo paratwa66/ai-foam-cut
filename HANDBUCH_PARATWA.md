@@ -129,6 +129,14 @@ Aufruf:
 - Knopf **GMFC-Dateien übernehmen…** in der Projektübersicht.
 - Der Assistent **Alte Projekte übernehmen…** nimmt .cnc-Dateien ebenfalls an, auch gemischt mit alten AIFC-Projekten.
 
+**Mehrere GMFC-Dateien zu einem neuen Projekt zusammenfassen:**
+
+1. Alle .cnc-Dateien des Modells auf einmal auswählen (Strg gedrückt halten und anklicken). Über **Weitere Dateien…** lassen sich später noch Dateien dazunehmen, auch alte AIFC-Projektdateien.
+2. Oben im Assistenten **Übernehmen: als neues Projekt** wählen und einen **Projektnamen** eintragen. Hat das Modell Triebwerks- oder Motorgondeln, deren Anzahl eintragen.
+3. **Punktzuordnung der GMFC-Konturen** wählen: automatisch (Nase + Umkehrpunkte) oder wie in GMFC.
+4. Je Datei Häkchen, Name, **Rolle / Gruppe** und optional Zweck prüfen.
+5. **Übernehmen** und das Projekt unter dem neuen Namen speichern. Es liegt dann im Format v6 vor und enthält alle Teile des Modells, jedes in seiner Gruppe des Projektbaums.
+
 **Vorschau:** Je GMFC-Datei zeigt AIFC eine kleine Vorschau. Bei Tragfläche und Leitwerk ist das die Draufsicht mit Wurzelprofil, bei Konturen sind es alle Querschnitte übereinander (Wurzel orange, außen blau). Ein Klick auf die Vorschau zeigt sie groß darunter. Daneben stehen Segmente, Spannweite, Blockhöhe, Profil- und Konturnamen, Beplankung und Schaum.
 
 **Einsortieren:** Über die Auswahl **Rolle / Gruppe** kommt jede Datei an ihren Platz im Projektbaum, nach demselben Schema, nach dem die Paratwa Edition alle Projekte speichert (Kapitel 1):
