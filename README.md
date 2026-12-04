@@ -17,12 +17,12 @@ Die exe ist nicht signiert. Windows zeigt deshalb beim ersten Start eventuell �
 - **Projektstruktur:** Ein Projekt ist jetzt ein ganzes Flugmodell. Rumpf, Tragflächen, Leitwerke, Gondeln, Kabinenhaube, Ausschnitte und Vorrichtungen hängen in einem Projektbaum. Neues Dateiformat v6, alte Projekte werden beim Laden umgewandelt.
 - **Alte Projekte übernehmen:** Mehrere alte Projektdateien eines Modells lassen sich zu einem Projekt zusammenführen.
 - **GMFC-Dateien übernehmen:** Alte `.cnc`-Dateien aus GMFC kommen mit Vorschau direkt in den Projektbaum.
-- **Ausschnitte mit automatisch erzeugten Haltern:**
-  - Tragflächenausschnitt am Rumpf
-  - Kabinenhaube am Rumpf (Kontur aus DXF)
-  - Tragfläche an der Gondel (4-Achs-Schnitt)
-
-  Die Halter, auf denen die fertigen Segmente in der Maschine liegen, entstehen als fertig synchronisierte DXF-Sätze.
+- **Ausschnitte mit automatisch erzeugten Schnittvorrichtungen:** Ausschnitte werden in schon fertige Teile geschnitten, z. B. in zusammengeheftete Rumpfsegmente. Damit sie genau sitzen, müssen die Teile in fester Lage auf dem Schneidetisch liegen. Die Halter dafür musste man bisher von Hand konstruieren. Jetzt erzeugt AIFC sie automatisch:
+  - Tragflächenausschnitt am Rumpf, Kabinenhaube am Rumpf (Kontur aus DXF) und Tragfläche an der Gondel (4-Achs-Schnitt mit Pfeilung, Schränkung und V-Form)
+  - Lage in 10, 1 oder 0,1 mm und 0,1° einstellen, Beplankung und Spiel ringsum, Hoch- oder Tiefdecker wird erkannt
+  - je ein Querschnitt-Halter unter dem ersten und letzten Segment, Tasche genau nach dem Spant, symmetrisch zur Segmentmitte; Umfassung, Sockel, Wand und Spiel einstellbar
+  - Halter als fertig synchronisierter DXF-Satz unter „Vorrichtungen“, sofort im Reiter „DXF-Formen“ schneidbar
+  - 3D-Vorschau und Warnhinweise vor dem Schnitt
 - **Kerndesign:** Die Vierkant-Tasche an der Nasenleiste ist in Höhe, Höhenlage und Drehung fein einstellbar. Dazu kommt ein DXF-Export von Rippen und frei setzbaren Teilrippen, z. B. für den Einbau von Steckungen.
 - **Schneiden:** „Blockzuschnitt komplett“ schneidet einen Quader ringsum mit Abbrandausgleich. „Abplanen“ plant die Styrodur-Unterlage ab und setzt einen neuen Nullpunkt.
 
@@ -62,7 +62,7 @@ AI Foam Cut – Paratwa Edition 1.0 is a personal fork of Manuel Heinisch's [AI 
 
 - a project tree in which one project holds a whole aircraft (file format v6)
 - import of old AIFC projects and GMFC `.cnc` files
-- cut-outs in fuselage, canopy and nacelles with automatically generated holding fixtures
+- cut-outs in fuselage, canopy and nacelles (4-axis) with automatically generated holding fixtures: the pocket follows the former, the holders are created as a ready-to-cut, synchronised DXF set
 - an adjustable square leading-edge pocket and a DXF export of ribs and partial ribs
 - full block trimming and foam-bed surfacing
 
